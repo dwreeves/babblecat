@@ -6,9 +6,12 @@ Towers of Babble assistant. Look up words, levels, semantic bonuses, etc. and ha
 
 100% AI slop (except for this README).
 
-![Searching the rack PERFECTIO, off by one](docs/search.svg)
+![](docs/search.svg)
 
-![The level CHEATER, with a loadout](docs/level.svg)
+![](docs/level.svg)
+
+![](docs/rack.svg)
+
 
 ## Background
 

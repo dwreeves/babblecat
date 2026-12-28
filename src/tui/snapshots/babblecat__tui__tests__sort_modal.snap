@@ -23,7 +23,7 @@ expression: screen(&mut app)
 │FINE             MOD       7   13.0 +5 Pierce │                                                      │                                              │
 │FARE             HRV       7   13.0 wood      │ [ ] Only words with a bonus                          │                                              │
 │STONE            TWR  ●⭒   5   12.5 HP 180, AR│                                                      │──────────────────────────────────────────────┘
-│MINE             HRV       6   12.0 ore+crysta│                                                      │ic Bonuses ───────────────────────────────────┐
+│MINE             HRV       6   12.0 ore+crysta│                                                      │s ↗ ──────────────────────────────────────────┐
 │SOUP             HRV ♥●⭑   6   12.0 ore, HARVE│  Close Esc                                           │ Pts Rating Bonus Status     Stats            │
 │BURN             MOD       6   12.0 +4 Burn Au└──────────────────────────────────────────────────────┘                                              │
 │DIRE             MOD       5   11.0 +30 Dmg                                 ││                                                                      │
@@ -36,4 +36,4 @@ expression: screen(&mut app)
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 └────────────────────────────────────────────────────────────────────────────┘└ Playable: 0  Unplayable: 0  Restricted: 0  Total: 0 ─────────────────┘
- Build word Enter   Undo ^Z   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   All bonuses ^P   Options ^O   Help ^G   Quit ^Q
+ Build word Enter   Undo ^Z   Rack mode ^S   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   Options ^O   Help ^G   Quit ^Q

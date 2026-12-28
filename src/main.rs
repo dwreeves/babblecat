@@ -3,6 +3,7 @@ mod data;
 mod filter;
 mod level;
 mod semantic;
+mod split;
 mod store;
 #[cfg(test)]
 mod testing;

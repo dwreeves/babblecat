@@ -43,6 +43,13 @@ pub(super) enum Status {
     Restricted,
 }
 
+impl Partners {
+    /// Still waiting for the semantic index a mod's list needs.
+    pub(super) fn waiting(&self) -> bool {
+        self.data.is_none() && self.error.is_none()
+    }
+}
+
 impl PartnerData {
     pub(super) fn counts(&self) -> String {
         let restricted = self.order.len() - self.built - self.playable - self.unplayable;
@@ -134,16 +141,21 @@ impl App {
     /// Recomputes the partner box. Called when the keyboard is idle, because
     /// the reverse lookup for a mod takes a moment.
     pub(super) fn update_partners(&mut self) {
+        self.update_word_splits();
+        self.update_word_modal();
         if self.built.pending && self.index.thresholds().is_some() {
             self.used_changed();
         }
         if !self.partners_stale() {
             return;
         }
-        let (Some(id), Some(sem)) = (self.selected_id(), self.index.sem.clone()) else {
-            self.partners = None;
-            return;
-        };
+        self.partners = self.selected_id().and_then(|id| self.partners_of(id));
+        self.bonus_box_offset = 0;
+    }
+
+    /// The partners of a word; `None` without semantic data.
+    pub(super) fn partners_of(&mut self, id: UnitId) -> Option<Partners> {
+        let sem = self.index.sem.clone()?;
         let unit = self.unit(id);
         let fractions = if unit.kind().is_mod() {
             self.index.thresholds().map(|t| sem.hosts_for(&self.db, t, &unit.word))
@@ -155,17 +167,14 @@ impl App {
             Some(Err(e)) => (None, Some(format!("{e:#}"))),
             None => (None, None),
         };
-        self.partners = Some(Partners {
+        Some(Partners {
             unit: id,
             letters: self.inputs.letters.to_string(),
             rules: self.level_rules(),
             built_version: self.built.version,
             data,
             error,
-        });
-        self.bonus_modal.cursor = 0;
-        self.bonus_modal.offset = 0;
-        self.bonus_box_offset = 0;
+        })
     }
 
     /// Orders the partners of word `id`: what is built, then what can be

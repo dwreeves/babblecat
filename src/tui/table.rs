@@ -160,7 +160,14 @@ impl WordTable<'_> {
         // Each column but the last is followed by a space.
         let taken = |cols: &[(Col, u16)]| cols.iter().map(|&(_, width)| width.saturating_add(1)).sum::<u16>();
         let room = area.width.saturating_add(1);
-        for fold in FOLDS {
+        // Among partners the bonus is the point: there it outlasts the stats.
+        let mut folds = FOLDS.to_vec();
+        if self.partners.is_some() {
+            folds.retain(|&col| col != Col::Share);
+            let after = folds.iter().position(|&col| col == Col::Stats).map_or(folds.len(), |at| at + 1);
+            folds.insert(after, Col::Share);
+        }
+        for fold in folds {
             if taken(&cols) <= room {
                 break;
             }

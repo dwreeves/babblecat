@@ -1,0 +1,39 @@
+---
+source: src/tui/tests.rs
+expression: shown
+---
+┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
+│SOUPNEWFRY                        ││         ││                      ││                                                                             │
+└───┌ NEW ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐───┘
+ Lev│ NEW (mod)                                                                                        ┌ Semantic Bonuses ↗ ────────────────────┐│
+ Kin│ +.2 Atk Spd                                                                                      │Word          Bonus Stats               ││
+ Loa│ · known                                                                                          │SOUP  HRV ♥●⭑  +50% ore, HARVEST 1 (-1),││
+ Use│                                                                                                  │STONE TWR  ●⭒  +50% HP 180, ARMOR 4, ATK││
+┌ Wo│                                                                                                  │FIRE  TWR      +50% DMG 21, Burn Aura 3 ││───┐
+│Wor│                                                                                                  │                                        ││   │
+│FRY│                                                                                                  │                                        ││   │
+│FOR│                                                                                                  │                                        ││   │
+│SOU│                                                                                                  │                                        ││   │
+│NEW│                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  └ Playable: 1  Unplayable: 2  Restricted:┘│   │
+│   │                                                                                                  ┌ Rack splits ↗ ─────────────────────────┐│   │
+│   │                                                                                                  │  Words          Pts Twr Hrv Mod Crs Len││   │
+│   │                                                                                                  │⭑ SOUP FRY NEW    21   0   1   2       4││───┘
+│   │                                                                                                  │                                        ││───┐
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
+│   │                                                                                                  └ Total: 1 ──────────────────────────────┘│   │
+│   │  Close Esc                                                                                                                                 │   │
+└───└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘───┘
+ Build word Enter   Undo ^Z   Rack mode ^S   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   Options ^O   Help ^G   Quit ^Q

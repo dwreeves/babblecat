@@ -375,7 +375,8 @@ pub(crate) struct Filter {
     pub(crate) missing: u32,
     /// Only this kind of word.
     pub(crate) kind: Option<WordKind>,
-    /// Lowercase. `*` is any run of letters, `?` one letter; with neither, the
+    /// Lowercase patterns, separated by commas or spaces: a word need match
+    /// only one. `*` is any run of letters, `?` one letter; with neither, the
     /// pattern matches anywhere in the word.
     pub(crate) glob: String,
     /// Lowercase, space-separated stat names that must all be present.

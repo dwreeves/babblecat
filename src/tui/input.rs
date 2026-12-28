@@ -3,8 +3,9 @@
 use super::field::Edit;
 use super::layout::{cells, stepped};
 use super::search::{FIELDS, Field, SEARCH_ROWS, STAT_COLUMNS};
-use super::{Action, App, Focus, Pane, Popup, SORTS, VIEW_ROWS};
+use super::{Action, App, Focus, Pane, Popup, SORTS};
 use crate::filter::Search;
+use crate::split::{SplitSearch, SplitSort};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 use std::io;
@@ -68,7 +69,7 @@ impl Focus {
         match self {
             Focus::Letters => c.is_ascii_alphabetic().then(|| c.to_ascii_uppercase()),
             Focus::Missing => c.is_ascii_digit().then_some(c),
-            Focus::Glob => (c.is_ascii_alphabetic() || c == '*' || c == '?').then(|| c.to_ascii_lowercase()),
+            Focus::Glob => (c.is_ascii_alphabetic() || "*?, ".contains(c)).then(|| c.to_ascii_lowercase()),
             Focus::Condition => (c.is_ascii() && !c.is_ascii_control()).then_some(c),
         }
     }
@@ -76,7 +77,7 @@ impl Focus {
 
 impl App {
     /// Does what a click or a key asked for.
-    fn perform(&mut self, action: Action) {
+    pub(super) fn perform(&mut self, action: Action) {
         match action {
             Action::Nothing => {}
             // The quit question sits on top of whatever else is open.
@@ -95,16 +96,33 @@ impl App {
                 }
                 // The loadout opened from the level goes back to it.
                 self.back = (p == Popup::Loadout && self.popup == Some(Popup::Level)).then_some(Popup::Level);
-                if p == Popup::Bonuses {
-                    self.update_partners();
-                }
                 if p == Popup::View {
-                    self.sort_cursor = SORTS.iter().position(|k| *k == self.sort).unwrap_or(0);
+                    self.sort_cursor = if self.split.on {
+                        SplitSort::ALL.iter().position(|k| *k == self.split.sort).unwrap_or(0)
+                    } else {
+                        SORTS.iter().position(|k| *k == self.sort).unwrap_or(0)
+                    };
                 }
+                self.form.cursor = self.form.cursor.max(self.first_search_row());
                 self.popup = Some(p);
             }
             Action::Focus(f) => self.inputs.focus = f,
-            Action::SelectRow(i) => self.list.selected = i.min(self.list.ids.len().saturating_sub(1)),
+            Action::SelectRow(i) => self.list.selected = i.min(self.list_len().saturating_sub(1)),
+            Action::Build if self.split.on => self.build_split(),
+            Action::BuildWord(id) => {
+                // The split a modal shows is gone with the word's letters.
+                (self.popup, self.back) = (None, None);
+                self.build(id);
+            }
+            Action::Lock(id) => {
+                match self.split.locked.iter().position(|locked| *locked == id) {
+                    Some(at) => drop(self.split.locked.remove(at)),
+                    None => self.split.locked.push(id),
+                }
+                if self.split.on {
+                    self.refresh();
+                }
+            }
             Action::Build => {
                 if let Some(id) = self.selected_id() {
                     self.build(id);
@@ -112,6 +130,20 @@ impl App {
             }
             Action::SetSort(s) => {
                 self.sort = s;
+                self.refresh();
+            }
+            Action::SetSplitSort(s) => {
+                self.split.sort = s;
+                self.refresh();
+            }
+            Action::Side(side) => self.split.side = side,
+            Action::ToggleSplit => {
+                self.split.on = !self.split.on;
+                // Rack mode has no Off by box.
+                if self.inputs.focus == Focus::Missing {
+                    self.inputs.focus = Focus::Letters;
+                }
+                self.form.cursor = self.form.cursor.max(self.first_search_row());
                 self.refresh();
             }
             Action::ToggleBuiltOnly => {
@@ -130,6 +162,7 @@ impl App {
             }
             Action::SearchReset => {
                 self.search = Search::default();
+                self.split.search = SplitSearch::default();
                 self.refresh();
             }
             Action::LevelLoad => {
@@ -188,16 +221,17 @@ impl App {
                 self.used_changed();
                 self.refresh();
             }
-            Action::BonusRow(i) => self.bonus_modal.cursor = i,
-            Action::BonusOpenAt(i) => {
-                self.update_partners();
-                self.bonus_modal.cursor = i;
-                self.popup = Some(Popup::Bonuses);
-            }
+            Action::Word(id) => self.open_word(id),
+            Action::Rack(rows, n) => self.open_rack(rows, n),
+            Action::History(forward) => self.history_step(forward),
+            Action::Table(kind, id) => self.open_table(kind, id),
         }
     }
 
-    pub(super) fn view_action(row: usize) -> Action {
+    pub(super) fn view_action(&self, row: usize) -> Action {
+        if self.split.on {
+            return SplitSort::ALL.get(row).map_or(Action::Nothing, |sort| Action::SetSplitSort(*sort));
+        }
         match SORTS.get(row) {
             Some(sort) => Action::SetSort(*sort),
             None => Action::ToggleBuiltOnly,
@@ -235,7 +269,8 @@ impl App {
             }
             Popup::View => self.key_sort(key.code),
             Popup::Used | Popup::Loadout => self.key_used(key),
-            Popup::Bonuses => self.key_bonuses(key.code),
+            Popup::Word => self.key_word(key.code),
+            Popup::Table => self.key_table(key.code),
         }
     }
 
@@ -252,7 +287,6 @@ impl App {
             KeyCode::Char('o') if ctrl => Some(Popup::Options),
             KeyCode::Char('t') if ctrl => Some(Popup::Used),
             KeyCode::Char('d') if ctrl => Some(Popup::Loadout),
-            KeyCode::Char('p') if ctrl => Some(Popup::Bonuses),
             KeyCode::Char('g') if ctrl => Some(Popup::Help),
             KeyCode::F(1) => Some(Popup::Help),
             _ => None,
@@ -263,9 +297,19 @@ impl App {
         // Keys of the list and the panes, which the text box would otherwise take.
         match code {
             KeyCode::Char('z') if ctrl => return self.perform(Action::Undo),
-            KeyCode::Tab => return self.inputs.focus = self.inputs.focus.next(),
-            KeyCode::BackTab => return self.inputs.focus = self.inputs.focus.previous(),
+            KeyCode::Char('s') if ctrl => return self.perform(Action::ToggleSplit),
+            KeyCode::Tab | KeyCode::BackTab => {
+                let step = if code == KeyCode::Tab { Focus::next } else { Focus::previous };
+                let to = step(self.inputs.focus);
+                // Rack mode has no Off by box.
+                let skip = self.split.on && to == Focus::Missing;
+                return self.inputs.focus = if skip { step(to) } else { to };
+            }
             // Shift scrolls the Details pane; its offset is clamped when drawn.
+            // Shift with left or right turns the box under Details over.
+            KeyCode::Left | KeyCode::Right if shift && !ctrl && !alt => {
+                return self.perform(Action::Side(!self.split.side));
+            }
             KeyCode::Up if shift => return self.detail.offset = self.detail.offset.saturating_sub(1),
             KeyCode::Down if shift => return self.detail.offset = self.detail.offset.saturating_add(1),
             KeyCode::Up => return self.move_by(-1),
@@ -273,7 +317,7 @@ impl App {
             KeyCode::PageUp => return self.move_by(-rows(self.list.page)),
             KeyCode::PageDown => return self.move_by(rows(self.list.page)),
             KeyCode::Home => return self.list.selected = 0,
-            KeyCode::End => return self.list.selected = self.list.ids.len().saturating_sub(1),
+            KeyCode::End => return self.list.selected = self.list_len().saturating_sub(1),
             KeyCode::Enter => return self.perform(Action::Build),
             _ => {}
         }
@@ -362,7 +406,7 @@ impl App {
             (KeyCode::Enter, None) => self.popup = None,
             (KeyCode::Up, Some(i)) if i >= STAT_COLUMNS => self.form.cursor = at - STAT_COLUMNS,
             (KeyCode::Up, Some(_)) => self.form.cursor = SEARCH_ROWS - 1,
-            (KeyCode::Up, None) => self.form.cursor = stepped(at, -1, total),
+            (KeyCode::Up, None) => self.form.cursor = stepped(at, -1, total).max(self.first_search_row()),
             (KeyCode::Down, Some(_)) => self.form.cursor = stepped(at, rows(STAT_COLUMNS), total),
             (KeyCode::Down, None) | (KeyCode::Right, Some(_)) => self.form.cursor = stepped(at, 1, total),
             (KeyCode::Left, Some(_)) => self.form.cursor = (at - 1).max(SEARCH_ROWS),
@@ -379,11 +423,11 @@ impl App {
 
     fn key_sort(&mut self, code: KeyCode) {
         match code {
-            KeyCode::Up => self.sort_cursor = stepped(self.sort_cursor, -1, VIEW_ROWS),
-            KeyCode::Down => self.sort_cursor = stepped(self.sort_cursor, 1, VIEW_ROWS),
-            KeyCode::Char(' ') => self.perform(Self::view_action(self.sort_cursor)),
+            KeyCode::Up => self.sort_cursor = stepped(self.sort_cursor, -1, self.view_rows()),
+            KeyCode::Down => self.sort_cursor = stepped(self.sort_cursor, 1, self.view_rows()),
+            KeyCode::Char(' ') => self.perform(self.view_action(self.sort_cursor)),
             KeyCode::Enter => {
-                self.perform(Self::view_action(self.sort_cursor));
+                self.perform(self.view_action(self.sort_cursor));
                 self.popup = None;
             }
             _ => {}
@@ -408,21 +452,6 @@ impl App {
             _ => {
                 Self::type_word(&mut modal.input, key);
             }
-        }
-    }
-
-    fn key_bonuses(&mut self, code: KeyCode) {
-        let len = self.partner_data().map_or(0, |d| d.order.len());
-        let page = rows(self.bonus_modal.page);
-        let cursor = &mut self.bonus_modal.cursor;
-        match code {
-            KeyCode::Up => *cursor = stepped(*cursor, -1, len),
-            KeyCode::Down => *cursor = stepped(*cursor, 1, len),
-            KeyCode::PageUp => *cursor = stepped(*cursor, -page, len),
-            KeyCode::PageDown => *cursor = stepped(*cursor, page, len),
-            KeyCode::Home => *cursor = 0,
-            KeyCode::End => *cursor = len.saturating_sub(1),
-            _ => {}
         }
     }
 
@@ -459,8 +488,27 @@ impl App {
         match pane {
             Pane::List => self.move_by(delta),
             Pane::Detail => self.detail.offset = moved(self.detail.offset, usize::MAX),
+            Pane::BonusBox if self.split.side => {
+                let len = self.split.beside.as_ref().map_or(0, |beside| beside.rows.len());
+                self.split.beside_offset = moved(self.split.beside_offset, len);
+            }
             Pane::BonusBox => self.bonus_box_offset = moved(self.bonus_box_offset, partners),
-            Pane::BonusModal => self.bonus_modal.cursor = moved(self.bonus_modal.cursor, partners),
+            Pane::Table => {
+                if let Some(table) = &mut self.table {
+                    table.offset = moved(table.offset, usize::MAX);
+                }
+            }
+            Pane::WordDetail | Pane::WordBonuses | Pane::WordSplits => {
+                if let Some(word) = &mut self.word {
+                    // Clamped when drawn.
+                    let offset = match pane {
+                        Pane::WordDetail => &mut word.detail,
+                        Pane::WordBonuses => &mut word.bonuses,
+                        _ => &mut word.splits_offset,
+                    };
+                    *offset = moved(*offset, usize::MAX);
+                }
+            }
             Pane::UsedModal if self.on_loadout() => {
                 self.loadout_modal.cursor = moved(self.loadout_modal.cursor, self.built.loadout.len());
             }

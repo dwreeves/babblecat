@@ -23,7 +23,7 @@ expression: screen(&mut app)
 │                                                                            ││n. A liquid meal, usually served hot.                                 │
 │                                                                            ││                                                                      │
 │                                                                            │└ scroll for more ─────────────────────────────────────────────────────┘
-│                                                                            │┌ SOUP - Semantic Bonuses ─────────────────────────────────────────────┐
+│                                                                            │┌ Semantic Bonuses  Splits ↗ ──────────────────────────────────────────┐
 │                                                                            ││Word                     Pts Rating Bonus Status     Stats            │
 │                                                                            ││FRY              MOD ♥·    9   13.5  +50% playable   +19 Dmg          │
 │                                                                            ││NEW              MOD  ·    6   10.5  +50% playable   +.2 Atk Spd      │
@@ -36,4 +36,4 @@ expression: screen(&mut app)
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 └────────────────────────────────────────────────────────────────────────────┘└ Playable: 2  Unplayable: 2  Restricted: 0  Total: 4 ─────────────────┘
- Build word Enter   Undo ^Z   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   All bonuses ^P   Options ^O   Help ^G   Quit ^Q
+ Build word Enter   Undo ^Z   Rack mode ^S   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   Options ^O   Help ^G   Quit ^Q

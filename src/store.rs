@@ -308,9 +308,13 @@ impl Conditions {
             c.push(format!("kind = {}", literal(kind.name())));
         }
         c.rack(f);
-        if !f.glob.is_empty() {
-            let clause = if f.glob.contains(['*', '?']) { "word GLOB ?" } else { "contains(word, ?)" };
-            c.bind(clause, f.glob.as_str());
+        // Any one of the patterns will do.
+        let globs: Vec<&str> = f.glob.split([',', ' ']).filter(|glob| !glob.is_empty()).collect();
+        if !globs.is_empty() {
+            let clause =
+                |glob: &&str| if glob.contains(['*', '?']) { "word GLOB ?" } else { "contains(word, ?)" };
+            c.push(format!("({})", globs.iter().map(clause).collect::<Vec<_>>().join(" OR ")));
+            c.params.extend(globs.iter().map(ToString::to_string));
         }
         if !f.taken_tower_initials.is_empty() {
             let initials = f.taken_tower_initials.iter().filter(|c| c.is_ascii_lowercase());

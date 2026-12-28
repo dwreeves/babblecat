@@ -8,8 +8,8 @@ use super::theme::{
     self, ORANGE, accent, changed, dim, goal_line, kind_color, marks_line, pct, styled, typing,
 };
 use super::{Action, App, Focus, Pane, Popup};
-use crate::data::LOADOUT_MAX;
 use crate::data::UnitId;
+use crate::data::{LOADOUT_MAX, LetterCounts};
 use crate::filter::Search;
 use crate::level::Level;
 use ratatui::Frame;
@@ -105,26 +105,31 @@ impl App {
             Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)]).areas(body);
         let [detail, bonuses] =
             Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(right);
-        self.draw_list(f, list);
-        self.draw_detail(f, detail);
-        self.draw_bonus_box(f, bonuses);
-        self.buttons(
-            f,
-            footer,
-            &[
-                Button::new("Build word", "Enter", Action::Build),
-                Button::new("Undo", "^Z", Action::Undo),
-                Button::new("Level", "^L", Action::Open(Popup::Level)),
-                Button::new("Advanced search", "^R", Action::Open(Popup::Search)),
-                Button::new("Sort", "^K", Action::Open(Popup::View)),
-                Button::new("Loadout", "^D", Action::Open(Popup::Loadout)),
-                Button::new("Used words", "^T", Action::Open(Popup::Used)),
-                Button::new("All bonuses", "^P", Action::Open(Popup::Bonuses)),
-                Button::new("Options", "^O", Action::Open(Popup::Options)),
-                Button::new("Help", "^G", Action::Open(Popup::Help)),
-                Button::new("Quit", "^Q", Action::Quit),
-            ],
-        );
+        if self.split.on {
+            // No partner box in rack mode: the splits' words fill the side.
+            self.draw_splits(f, list);
+            self.draw_split_detail(f, right);
+        } else {
+            self.draw_list(f, list);
+            self.draw_detail(f, detail);
+            self.draw_bonus_box(f, bonuses);
+        }
+        let (build, mode) =
+            if self.split.on { ("Build all", "Word mode") } else { ("Build word", "Rack mode") };
+        let buttons = [
+            Button::new(build, "Enter", Action::Build),
+            Button::new("Undo", "^Z", Action::Undo),
+            Button::new(mode, "^S", Action::ToggleSplit),
+            Button::new("Level", "^L", Action::Open(Popup::Level)),
+            Button::new("Advanced search", "^R", Action::Open(Popup::Search)),
+            Button::new("Sort", "^K", Action::Open(Popup::View)),
+            Button::new("Loadout", "^D", Action::Open(Popup::Loadout)),
+            Button::new("Used words", "^T", Action::Open(Popup::Used)),
+            Button::new("Options", "^O", Action::Open(Popup::Options)),
+            Button::new("Help", "^G", Action::Open(Popup::Help)),
+            Button::new("Quit", "^Q", Action::Quit),
+        ];
+        self.buttons(f, footer, &buttons);
         match self.popup {
             None => {}
             Some(Popup::Level) => self.draw_level(f),
@@ -132,7 +137,8 @@ impl App {
             Some(Popup::View) => self.draw_view(f),
             Some(Popup::Options) => self.draw_options(f),
             Some(Popup::Used | Popup::Loadout) => self.draw_used(f),
-            Some(Popup::Bonuses) => self.draw_bonuses(f),
+            Some(Popup::Word) => self.draw_word_modal(f),
+            Some(Popup::Table) => self.draw_table_modal(f),
             Some(Popup::Help) => self.draw_help(f),
         }
         if self.confirm_quit {
@@ -149,8 +155,33 @@ impl App {
         style: Style,
         on: bool,
     ) {
+        Self::text_box_marking(f, area, block, field, style, on, None);
+    }
+
+    /// A text box whose letters are orange where `used` would take them:
+    /// as many of each letter as it counts, from the left.
+    fn text_box_marking(
+        f: &mut Frame,
+        area: Rect,
+        block: Block,
+        field: &TextField,
+        style: Style,
+        on: bool,
+        used: Option<&LetterCounts>,
+    ) {
         // One cell is kept free for the cursor after the last character.
         let (shown, column) = field.view(usize::from(area.width.saturating_sub(3)));
+        let mut taken = [0u8; 256];
+        let letters = shown.bytes().map(|letter| {
+            let n = taken.get_mut(usize::from(letter.to_ascii_lowercase()));
+            let marked = n.is_some_and(|n| {
+                *n = n.saturating_add(1);
+                used.is_some_and(|used| *n <= used.get(letter))
+            });
+            let style = if marked { Style::new().fg(ORANGE) } else { Style::new() };
+            Span::styled(char::from(letter).to_string(), style)
+        });
+        let shown = Line::from(letters.collect::<Vec<_>>());
         f.render_widget(Paragraph::new(shown).style(style).block(block), area);
         if on {
             f.set_cursor_position((area.x + 1 + cells(column), area.y + 1));
@@ -158,29 +189,28 @@ impl App {
     }
 
     fn draw_inputs(&mut self, f: &mut Frame, area: Rect) {
-        let areas: [Rect; 4] = Layout::horizontal([
-            Constraint::Percentage(24),
-            Constraint::Length(11),
-            Constraint::Percentage(16),
-            Constraint::Min(10),
-        ])
-        .areas(area);
         let fields = [
-            (Focus::Letters, "Rack", &self.inputs.letters),
-            (Focus::Missing, "Off by", &self.inputs.missing),
-            (Focus::Glob, "Pattern", &self.inputs.glob),
-            (Focus::Condition, "Condition", &self.inputs.condition),
+            (Focus::Letters, "Rack", &self.inputs.letters, Constraint::Percentage(24)),
+            (Focus::Missing, "Off by", &self.inputs.missing, Constraint::Length(11)),
+            (Focus::Glob, "Pattern", &self.inputs.glob, Constraint::Percentage(16)),
+            (Focus::Condition, "Condition", &self.inputs.condition, Constraint::Min(10)),
         ];
+        // A split spends the rack: no word of it can be short of a letter.
+        let fields: Vec<_> =
+            fields.into_iter().filter(|field| !(self.split.on && field.0 == Focus::Missing)).collect();
+        let areas = Layout::horizontal(fields.iter().map(|field| field.3)).split(area);
         let red = Style::new().fg(Color::Red);
+        let used = self.selected_letters();
         // A condition that fails says why on its own box; the list keeps the last good search.
         let failed = self.list.error.as_deref().filter(|_| !self.inputs.condition.is_empty());
-        for ((focus, title, field), area) in fields.into_iter().zip(areas) {
+        for ((focus, title, field, _), &area) in fields.into_iter().zip(areas.iter()) {
             let on = self.inputs.focus == focus && self.popup.is_none() && !self.confirm_quit;
             let mut block = Block::bordered().title(title).border_style(if on { typing() } else { dim() });
             if let Some(error) = failed.filter(|_| focus == Focus::Condition) {
                 block = block.border_style(red).title_bottom(Line::styled(format!(" {error} "), red));
             }
-            Self::text_box(f, area, block, field, Style::new(), on);
+            let used = used.as_ref().filter(|_| focus == Focus::Letters);
+            Self::text_box_marking(f, area, block, field, Style::new(), on, used);
             self.hits.add(area, Action::Focus(focus));
         }
     }
@@ -208,16 +238,15 @@ impl App {
                 self.search.kind_names().join(", ")
             }),
             Span::styled("   Sort: ", dim()),
-            Span::raw(self.sort.label()),
+            Span::raw(if self.split.on { self.split.sort.label() } else { self.sort.label() }),
             Span::styled("   Search: ", dim()),
-            if self.search == Search::default() {
-                Span::raw("none")
-            } else {
-                Span::styled(self.search.summary(), changed())
+            match self.search_summary() {
+                None => Span::raw("none"),
+                Some(summary) => Span::styled(summary, changed()),
             },
             Span::styled("   Matches: ", dim()),
-            Span::raw(if self.list.total > self.list.ids.len() {
-                format!("{} (top {} listed)", self.list.total, self.list.ids.len())
+            Span::raw(if self.list.total > self.list_len() {
+                format!("{} (top {} listed)", self.list.total, self.list_len())
             } else {
                 self.list.total.to_string()
             }),
@@ -229,7 +258,10 @@ impl App {
             self.hits.add(Rect::new(x, area.y, w, 1).intersection(area), Action::Open(popup));
             x += w;
         }
-        if self.built.only {
+        if self.split.on && self.split.cut {
+            spans.push(Span::styled("   Search cut short", accent()));
+        }
+        if self.built.only && !self.split.on {
             spans.push(Span::styled("   Bonus only", accent()));
         }
         if self.store.known_only {
@@ -247,6 +279,15 @@ impl App {
             spans.push(Span::styled(format!("   Building semantic index {done}%"), dim()));
         }
         f.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+
+    /// The advanced search in a few words; `None` when nothing is set.
+    fn search_summary(&self) -> Option<String> {
+        let mut parts = if self.split.on { self.split.search.parts() } else { Vec::new() };
+        if self.search != Search::default() {
+            parts.push(self.search.summary());
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
     }
 
     /// The loadout in a line; struck out, the buildings `level` won't let start.
@@ -308,6 +349,19 @@ impl App {
             self.detail.unit = Some(id);
             self.detail.offset = 0;
         }
+        let inner = block.inner(area);
+        let (offset, more) = self.draw_word(f, inner, id, self.detail.offset);
+        self.detail.offset = offset;
+        f.render_widget(if more { block.title_bottom(" scroll for more ") } else { block }, area);
+        // The word itself opens its modal.
+        if offset == 0 {
+            let width = cells(self.unit(id).word.len());
+            self.hits.add(Rect::new(inner.x, inner.y, width, 1).intersection(inner), Action::Word(id));
+        }
+    }
+
+    /// Everything Details says of a word.
+    fn word_lines(&mut self, id: UnitId) -> Vec<Line<'static>> {
         // The goals that master the word, worked out the first time it is shown.
         let goals = {
             let (db, sem, mastery) = (&self.db, self.index.sem.as_deref(), &self.mastery);
@@ -354,11 +408,24 @@ impl App {
             lines.push(Line::default());
             lines.push(Line::from(spans));
         }
-        let is_building = u.kind().is_building();
+        lines
+    }
+
+    /// Draws a word's details in `inner` from row `offset` of them. Returns
+    /// the offset, held to the end of the text, and whether there is more
+    /// text than fits.
+    pub(super) fn draw_word(
+        &mut self,
+        f: &mut Frame,
+        inner: Rect,
+        id: UnitId,
+        offset: usize,
+    ) -> (usize, bool) {
+        let lines = self.word_lines(id);
+        let u = &self.db[id];
         // A building's letter sits in the top-right corner, smaller when the
         // box is narrow and gone when it is narrower still; the text wraps around it.
-        let inner = block.inner(area);
-        let icon = if !is_building {
+        let icon = if !u.kind().is_building() {
             None
         } else if inner.width >= 50 && inner.height >= 8 {
             Some(Icon { rows: glyph_lines(u), width: 18 })
@@ -371,10 +438,8 @@ impl App {
         let (taken, icon_rows) = icon.as_ref().map_or((0, 0), |i| (usize::from(i.width) + 1, i.rows.len()));
         let lines = wrap_around(lines, full.saturating_sub(taken), icon_rows, full);
         // Scrolling stops at the end of the wrapped text.
-        self.detail.offset = self.detail.offset.min(lines.len().saturating_sub(height));
-        let block = if lines.len() > height { block.title_bottom(" scroll for more ") } else { block };
-        f.render_widget(block, area);
-        let skip = self.detail.offset;
+        let skip = offset.min(lines.len().saturating_sub(height));
+        let more = lines.len() > height;
         f.render_widget(Paragraph::new(lines).scroll((cells(skip), 0)), inner);
         // The letter scrolls away with the text beside it.
         if let Some(icon) = icon {
@@ -382,20 +447,16 @@ impl App {
             let at = Rect::new(inner.right() - icon.width, inner.y, icon.width, cells(rows.len()));
             f.render_widget(Paragraph::new(rows), at.intersection(inner));
         }
-    }
-
-    pub(super) fn bonus_title(&self, unit: Option<UnitId>) -> String {
-        match unit {
-            Some(id) => format!(" {} - Semantic Bonuses ", self.unit(id).word.to_uppercase()),
-            None => " Semantic Bonuses ".to_string(),
-        }
+        (skip, more)
     }
 
     fn draw_bonus_box(&mut self, f: &mut Frame, area: Rect) {
+        if self.split.side {
+            return self.draw_word_splits(f, area);
+        }
         self.scrolls.add(area, Pane::BonusBox);
-        self.hits.add(area, Action::Open(Popup::Bonuses));
         let selected = self.selected_id();
-        let block = Block::bordered().title(self.bonus_title(selected));
+        let block = Block::bordered().title(self.side_title(area));
         let inner = block.inner(area);
         let current = self.partners.as_ref().filter(|p| Some(p.unit) == selected);
         let Some(d) = current.and_then(|p| p.data.as_ref()) else {
@@ -420,9 +481,12 @@ impl App {
             level: None,
         };
         let shown = table.render(&self.db, f, inner);
+        // A partner opens its own modal.
+        let words: Vec<(UnitId, Rect)> =
+            shown.into_iter().filter_map(|(n, row)| Some((*d.order.get(n)?, row))).collect();
         self.bonus_box_offset = offset;
-        for (n, row) in shown {
-            self.hits.add(row, Action::BonusOpenAt(n));
+        for (id, row) in words {
+            self.hits.add(row, Action::Word(id));
         }
     }
 }

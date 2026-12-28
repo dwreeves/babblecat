@@ -10,6 +10,13 @@ use crate::store::search_sql;
 /// One field of the form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Field {
+    /// Rack mode only, like the five after it: what a split as a whole must be.
+    Perfect,
+    MinWords,
+    MaxWords,
+    MinTowers,
+    MinHarvesters,
+    MinMods,
     Kind,
     Harvests,
     /// What the save says: the first row of tick boxes.
@@ -33,9 +40,18 @@ pub(super) enum Field {
     Cursed,
 }
 
-/// The fields in the order the form shows them: what a word is, what the
+/// How many fields, the first ones, are about a split and shown only in rack mode.
+pub(super) const SPLIT_ROWS: usize = 6;
+
+/// The fields in the order the form shows them: what a split is, what a word is, what the
 /// save says of it, how it is spelled, and last whether it is cursed.
-pub(super) const FIELDS: [Field; 19] = [
+pub(super) const FIELDS: [Field; 25] = [
+    Field::Perfect,
+    Field::MinWords,
+    Field::MaxWords,
+    Field::MinTowers,
+    Field::MinHarvesters,
+    Field::MinMods,
     Field::Kind,
     Field::Harvests,
     Field::Status,
@@ -87,6 +103,8 @@ impl Field {
     /// Bounds of a numeric field; `None` for the others.
     fn range(self) -> Option<(u32, u32)> {
         match self {
+            Field::MinWords | Field::MaxWords => Some((1, 8)),
+            Field::MinTowers | Field::MinHarvesters | Field::MinMods => Some((0, 8)),
             Field::MinLen | Field::MaxLen => Some((3, 15)),
             Field::MinPoints => Some((0, 60)),
             Field::ValuableCount => Some((0, 5)),
@@ -144,6 +162,11 @@ fn tristate_label(value: Option<bool>) -> &'static str {
 }
 
 impl App {
+    /// The first row of the form shown: the split's fields are left out of word mode.
+    pub(super) fn first_search_row(&self) -> usize {
+        if self.split.on { 0 } else { SPLIT_ROWS }
+    }
+
     /// Steps the field on `row` to its next or previous value.
     pub(super) fn adjust_search(&mut self, row: usize, up: bool) {
         let Some(&field) = FIELDS.get(row) else { return };
@@ -163,9 +186,16 @@ impl App {
             (Some(n), false) if n <= lo => None,
             (Some(n), _) => Some(step(n)),
         };
+        let split = &mut self.split.search;
         let s = &mut self.search;
         let r = &mut s.rules;
         match field {
+            Field::Perfect => split.perfect = !split.perfect,
+            Field::MinWords => split.min_words = step(split.min_words.max(lo)),
+            Field::MaxWords => split.max_words = cap(split.max_words),
+            Field::MinTowers => split.min_towers = step(split.min_towers),
+            Field::MinHarvesters => split.min_harvesters = step(split.min_harvesters),
+            Field::MinMods => split.min_mods = step(split.min_mods),
             Field::MinLen => r.min_len = step(u32::try_from(r.min_len).unwrap_or(hi)) as usize,
             Field::MaxLen => s.max_len = cap(s.max_len),
             Field::MinPoints => r.min_points = step(r.min_points),
@@ -203,6 +233,7 @@ impl App {
         }
         let c = c.to_ascii_lowercase();
         let Some(&field) = FIELDS.get(row) else { return };
+        let split = &mut self.split.search;
         let s = &mut self.search;
         let r = &mut s.rules;
         if let Some((lo, hi)) = field.range() {
@@ -223,6 +254,11 @@ impl App {
             };
             // "Any" is no maximum, or the lowest minimum.
             match field {
+                Field::MinWords => split.min_words = value.unwrap_or(lo),
+                Field::MaxWords => split.max_words = value,
+                Field::MinTowers => split.min_towers = value.unwrap_or(lo),
+                Field::MinHarvesters => split.min_harvesters = value.unwrap_or(lo),
+                Field::MinMods => split.min_mods = value.unwrap_or(lo),
                 Field::MinLen => r.min_len = value.unwrap_or(lo) as usize,
                 Field::MaxLen => s.max_len = value,
                 Field::MinPoints => r.min_points = value.unwrap_or(lo),
@@ -243,6 +279,8 @@ impl App {
                 (Field::End, 'a') => r.end = Edge::Any,
                 (Field::End, 'v') => r.end = Edge::Vowel,
                 (Field::End, 'c') => r.end = Edge::Consonant,
+                (Field::Perfect, 'a' | 'n') => split.perfect = false,
+                (Field::Perfect, 'y') => split.perfect = true,
                 (Field::SameEnds, 'a' | 'n') => s.same_ends = false,
                 (Field::SameEnds, 'y') => s.same_ends = true,
                 (Field::Kind, 'a') => {
@@ -319,6 +357,7 @@ impl App {
             Field::Start => edge(r.start),
             Field::End => edge(r.end),
             Field::SameEnds => radio(&["any", "yes"], usize::from(s.same_ends)),
+            Field::Perfect => radio(&["any", "yes"], usize::from(self.split.search.perfect)),
             Field::Kind => WordKind::ALL.into_iter().map(|k| tick(k.name(), s.kind_state(k))).collect(),
             Field::Status | Field::StatusMore => {
                 field.statuses().iter().map(|st| tick(st.name(), s.status.get(st).copied())).collect()
@@ -342,6 +381,7 @@ impl App {
             Field::Start => r.start = nth(&EDGES, choice),
             Field::End => r.end = nth(&EDGES, choice),
             Field::SameEnds => s.same_ends = choice == 1,
+            Field::Perfect => self.split.search.perfect = choice == 1,
             Field::Kind => {
                 let Some(&kind) = WordKind::ALL.get(choice) else { return };
                 s.set_kind(kind, next_state(s.kind_state(kind)));
@@ -380,7 +420,19 @@ impl App {
         let s = &self.search;
         let (r, d) = (&s.rules, Rules::default());
         let cap = |v: Option<u32>| v.map_or("any".to_string(), |n| n.to_string());
+        let split = &self.split.search;
+        let least = |n: u32| (n.to_string(), n != 0);
         let (label, value, changed) = match field {
+            Field::Perfect => {
+                ("Every letter used", if split.perfect { "yes" } else { "any" }.into(), split.perfect)
+            }
+            Field::MinWords => ("Min words", split.min_words.max(1).to_string(), split.min_words > 1),
+            Field::MaxWords => ("Max words", cap(split.max_words), split.max_words.is_some()),
+            Field::MinTowers => ("Min towers", least(split.min_towers).0, least(split.min_towers).1),
+            Field::MinHarvesters => {
+                ("Min harvesters", least(split.min_harvesters).0, least(split.min_harvesters).1)
+            }
+            Field::MinMods => ("Min mods", least(split.min_mods).0, least(split.min_mods).1),
             Field::MinLen => ("Min length", r.min_len.to_string(), r.min_len != d.min_len),
             Field::MaxLen => ("Max length", cap(s.max_len), s.max_len.is_some()),
             Field::MinPoints => ("Min letter points", r.min_points.to_string(), r.min_points != 0),

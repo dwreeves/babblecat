@@ -1,4 +1,4 @@
-//! The modals: level, advanced search, sort, options, used words, bonuses and help.
+//! The modals: level, advanced search, sort, options, used words and help. A word's own modal is in `word`.
 
 use super::draw::Button;
 use super::glyph::{big_text, glyph_lines};
@@ -6,15 +6,16 @@ use super::layout::{Window, cells, scrolled, wrap_around};
 use super::search::{Choice, FIELDS, Field, FieldView, Mark, SEARCH_ROWS, STAT_COLUMNS};
 use super::table::WordTable;
 use super::theme::{ORANGE, changed, dim, styled, typing};
-use super::{Action, App, Pane, Popup, SORTS, VIEW_ROWS};
+use super::{Action, App, Pane, Popup, SORTS};
 use crate::data::LOADOUT_MAX;
 use crate::data::{Unit, stat_name};
 use crate::filter::Rules;
 use crate::level::Level;
+use crate::split::SplitSort;
 use crate::store::{RELATIVE_STATS_NOTE, SPELLING_COLUMNS};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
@@ -113,7 +114,8 @@ impl App {
         let stat_rows = cells(self.store.stat_columns.len().div_ceil(STAT_COLUMNS));
         let level = self.level.as_ref().filter(|l| l.rules != Rules::default()).map(|l| l.rules.summary());
         let top = if level.is_some() { 2 } else { 0 };
-        let fields = cells(SEARCH_ROWS);
+        let first = self.first_search_row();
+        let fields = cells(SEARCH_ROWS - first);
         // The page: the fields, the stats and the search as text. The buttons stay put below it.
         let (stats_at, sql_at) = (top + fields + 2, top + fields + stat_rows + 3);
         let rows = sql_at + 3;
@@ -124,7 +126,7 @@ impl App {
         if self.form.shown != Some(at) {
             let row = match at.checked_sub(SEARCH_ROWS) {
                 Some(stat) => stats_at + cells(stat / STAT_COLUMNS),
-                None => top + cells(at),
+                None => top + cells(at.saturating_sub(first)),
             };
             self.form.offset = scrolled(self.form.offset, usize::from(row), usize::from(area.height));
             self.form.shown = Some(at);
@@ -138,7 +140,7 @@ impl App {
             let line = Line::from(vec![Span::styled(" Level: ", dim()), Span::styled(rules, changed())]);
             f.render_widget(Paragraph::new(line), at);
         }
-        for ((row, &field), y) in FIELDS.iter().enumerate().zip(top..) {
+        for ((row, &field), y) in FIELDS.iter().enumerate().skip(first).zip(top..) {
             if let Some(at) = page.row(y) {
                 self.draw_search_field(f, at, row, field);
             }
@@ -249,19 +251,25 @@ impl App {
     }
 
     pub(super) fn draw_view(&mut self, f: &mut Frame) {
-        let inner = self.modal(f, " Sort ".into(), 56, cells(VIEW_ROWS) + 7);
+        let inner = self.modal(f, " Sort ".into(), 56, cells(SORTS.len() + 1) + 7);
         let line = |y: u16| Rect::new(inner.x + 1, y, inner.width.saturating_sub(1), 1).intersection(inner);
         f.render_widget(Paragraph::new("Sort by").style(dim()), line(inner.y));
         // The orders, a gap, then the bonus-only tick box.
-        let mut rows: Vec<(u16, String)> = (inner.y + 1..)
-            .zip(SORTS)
-            .map(|(y, s)| (y, format!("({}) {}", if self.sort == s { "o" } else { " " }, s.label())))
-            .collect();
-        let after = inner.y + 2 + cells(SORTS.len());
-        rows.push((after, format!("[{}] Only words with a bonus", tick(self.built.only))));
+        let radio = |on: bool, label: &str| format!("({}) {label}", if on { "o" } else { " " });
+        let labels: Vec<String> = if self.split.on {
+            SplitSort::ALL.into_iter().map(|s| radio(self.split.sort == s, s.label())).collect()
+        } else {
+            SORTS.into_iter().map(|s| radio(self.sort == s, s.label())).collect()
+        };
+        let mut rows: Vec<(u16, String)> = (inner.y + 1..).zip(labels).collect();
+        if !self.split.on {
+            let after = inner.y + 2 + cells(SORTS.len());
+            rows.push((after, format!("[{}] Only words with a bonus", tick(self.built.only))));
+        }
         for (row, (y, text)) in rows.into_iter().enumerate() {
             f.render_widget(Paragraph::new(text).style(cursor_style(row == self.sort_cursor)), line(y));
-            self.hits.add(line(y), Self::view_action(row));
+            let action = self.view_action(row);
+            self.hits.add(line(y), action);
         }
         self.buttons(f, button_row(inner), &[CLOSE]);
     }
@@ -345,49 +353,34 @@ impl App {
         );
     }
 
-    pub(super) fn draw_bonuses(&mut self, f: &mut Frame) {
-        let area = f.area();
-        let title = self.bonus_title(self.partners.as_ref().map(|p| p.unit));
-        let inner = self.modal(f, title, area.width.saturating_sub(8), area.height.saturating_sub(4));
-        let [counts, list, buttons] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(inner);
-        self.scrolls.add(list, Pane::BonusModal);
-        self.bonus_modal.page = WordTable::page(list);
-        if let Some(d) = self.partners.as_ref().and_then(|p| p.data.as_ref()) {
-            f.render_widget(Paragraph::new(d.counts()).style(dim()), counts);
-            let cursor = self.bonus_modal.cursor.min(d.order.len().saturating_sub(1));
-            let offset = scrolled(self.bonus_modal.offset, cursor, self.bonus_modal.page);
-            let table = WordTable {
-                ids: &d.order,
-                offset,
-                selected: Some(cursor),
-                partners: Some(d),
-                budget: self.show_budget,
-                need: self.rack(),
-                built_fits: None,
-                level: None,
-            };
-            let shown = table.render(&self.db, f, list);
-            (self.bonus_modal.cursor, self.bonus_modal.offset) = (cursor, offset);
-            for (n, row) in shown {
-                self.hits.add(row, Action::BonusRow(n));
-            }
-        } else {
-            let message = self.partners.as_ref().and_then(|p| p.error.as_deref()).unwrap_or("Indexing...");
-            f.render_widget(Paragraph::new(format!(" {message}")).style(dim()), list);
-        }
-        self.buttons(f, Rect::new(buttons.x + 1, buttons.y, buttons.width.saturating_sub(1), 1), &[CLOSE]);
-    }
-
     pub(super) fn draw_help(&mut self, f: &mut Frame) {
         let bold = Style::new().add_modifier(Modifier::BOLD);
         let lines = vec![
             Line::styled("Boxes", bold),
             Line::from("Rack                empty searches every word"),
             Line::from("Off by              letters a word may need beyond the rack, shown in yellow"),
-            Line::from("Pattern             * any letters, ? one letter"),
+            Line::from(
+                "Pattern             * any letters, ? one letter; several, by commas or spaces: any of them",
+            ),
             Line::from("Build word adds the selected word to Used and takes its letters off the rack."),
+            Line::from(
+                "Rack mode           the ways to spend the rack on several words; \u{2b51} uses every letter",
+            ),
+            Line::from(
+                "                    there each pattern asks for a word of its own, and Condition for one word",
+            ),
+            Line::from(
+                "Lock                under a split's word: only the splits with it; Build builds that word",
+            ),
             Line::from("Shift+Up/Down       scroll Details"),
+            Line::from("Click a word        in Details, the bonuses or a split: opens it on its own"),
+            Line::from(
+                "                    there, Left and Right go back and forward; a split's row opens the split",
+            ),
+            Line::from("\u{2197}                   after a table's name: opens the table larger"),
+            Line::from(
+                "Shift+Left/Right    under Details: the word's semantic bonuses, or the rack splits that use it",
+            ),
             Line::from(
                 "Loadout             up to 5 buildings brought into each level; starts as the game's last",
             ),

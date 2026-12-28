@@ -1,6 +1,6 @@
 use super::partners::{Fit, Status};
 use super::*;
-use crate::filter::{Double, Edge, Resource, Rules, Search, Sort, WordKind};
+use crate::filter::{Double, Edge, Filter, Resource, Rules, Search, Sort, WordKind};
 use crate::store::{PartnerKey, search_sql};
 use crate::testing::{fixture, fixture_semantic, game};
 use ratatui::Terminal;
@@ -203,7 +203,7 @@ fn partners_of_a_building() {
     select(&mut app, "tin");
     app.update_partners();
     assert!(app.partner_data().unwrap().order.is_empty());
-    assert!(screen(&mut app).contains("TIN - Semantic Bonuses"));
+    assert!(screen(&mut app).contains("Total: 0"));
 }
 
 /// A level's rules move partners it forbids to the end.
@@ -279,26 +279,65 @@ fn sort_modal() {
 }
 
 #[test]
-fn bonuses_modal() {
+fn word_modal() {
     let mut app = fixture_app();
     type_text(&mut app, "soupnewfry");
     select(&mut app, "soup");
-    // Clicking a partner in the box (below the same word in the list) opens the full list on that row.
+    fn open(app: &App) -> Option<&str> {
+        app.word
+            .as_ref()
+            .filter(|_| app.popup == Some(Popup::Word))
+            .and_then(word::WordModal::unit)
+            .map(|id| word_of(app, id))
+    }
+    // A partner in the box under Details opens that word's modal.
     let (column, row) = find_all(&mut app, &format!("{:<16} MOD", "NEW")).pop().unwrap();
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 1, row);
-    assert_eq!((app.popup, app.bonus_modal.cursor), (Some(Popup::Bonuses), 1));
+    assert_eq!(open(&app), Some("new"));
+    let shown = screen(&mut app);
+    insta::assert_snapshot!(shown);
+    assert!(
+        shown.contains(" NEW ") && shown.contains(" Rack splits ") && shown.contains("Playable:"),
+        "{shown}"
+    );
+    // A word in the modal turns the modal to it; no second one opens.
+    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column, row);
+    assert_eq!(open(&app), Some("soup"));
+    // And so does another word of a split.
+    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 5, row);
+    assert_eq!(open(&app), Some("fry"));
+    // And so does a partner.
+    click(&mut app, "STONE");
+    assert_eq!(open(&app), Some("stone"));
+    assert!(screen(&mut app).contains("No splits."));
+    // Nothing is built from here: the modal is for looking.
+    press(&mut app, KeyCode::Enter);
+    assert!(app.built.used.is_empty() && app.popup.is_none());
+
+    // The word in Details opens it too, though it is the one selected.
+    click(&mut app, "SOUP (harvester)");
+    assert_eq!(open(&app), Some("soup"));
+    press(&mut app, KeyCode::Esc);
+    // A click on the word list only selects.
+    click(&mut app, "FORE ");
+    assert_eq!((app.popup, app.selected_id().map(|id| word_of(&app, id))), (None, Some("fore")));
+    select(&mut app, "soup");
+
+    // The splits under Details: each word opens its own.
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 9, row);
+    assert_eq!(open(&app), Some("new"));
     press(&mut app, KeyCode::Esc);
 
-    click(&mut app, "All bonuses ^P");
-    assert_eq!(app.popup, Some(Popup::Bonuses));
-    insta::assert_snapshot!(screen(&mut app));
-    // Nothing is built from here: the list is for looking.
-    press(&mut app, KeyCode::Enter);
-    assert!(app.built.used.is_empty() && app.popup == Some(Popup::Bonuses));
-    press(&mut app, KeyCode::End);
-    assert_eq!(app.bonus_modal.cursor, 3);
-    press(&mut app, KeyCode::Home);
-    assert_eq!(app.bonus_modal.cursor, 0);
+    // Rack mode: the list selects, the words in Details open.
+    ctrl(&mut app, 's');
+    click(&mut app, "SOUP FRY NEW");
+    assert_eq!(app.popup, None);
+    click(&mut app, "FRY (mod)");
+    assert_eq!(open(&app), Some("fry"));
 }
 
 #[test]
@@ -712,8 +751,8 @@ fn advanced_search_by_keyboard() {
     for _ in 0..40 {
         press(&mut app, KeyCode::Up);
     }
-    assert_eq!(app.form.cursor, 0);
-    for _ in 0..search::SEARCH_ROWS {
+    assert_eq!(app.form.cursor, search::SPLIT_ROWS);
+    for _ in search::SPLIT_ROWS..search::SEARCH_ROWS {
         press(&mut app, KeyCode::Down);
     }
     press(&mut app, KeyCode::Char(' '));
@@ -766,12 +805,17 @@ fn tiny_terminals() {
     for (width, height) in [(1, 1), (10, 3), (20, 8), (40, 12), (150, 5)] {
         screen_sized(&mut app, width, height);
         // Each modal by its shortcut.
-        for shortcut in "lroktpg".chars() {
+        for shortcut in "lroktdg".chars() {
             ctrl(&mut app, shortcut);
             assert!(app.popup.is_some(), "^{shortcut}");
             screen_sized(&mut app, width, height);
             press(&mut app, KeyCode::Esc);
         }
+        // And a word's own, which has none.
+        let soup = id_of(&app, "soup");
+        app.open_word(soup);
+        screen_sized(&mut app, width, height);
+        press(&mut app, KeyCode::Esc);
     }
 }
 
@@ -811,7 +855,7 @@ fn game_partners() {
     assert!(playable.contains(&"new") || playable.contains(&"fry"));
 
     // The wheel scrolls the pane under the pointer: the bonus box, not the word list.
-    let (_, row) = find(&mut app, "SOUP - Semantic Bonuses");
+    let (_, row) = find(&mut app, " Semantic Bonuses ");
     let before = app.list.selected;
     mouse(&mut app, MouseEventKind::ScrollDown, 120, row + 3);
     assert_eq!((app.bonus_box_offset, app.list.selected), (3, before));
@@ -1122,5 +1166,384 @@ fn readme_pictures() {
     ctrl(&mut app, 'l');
     type_text(&mut app, "cheater");
     draw(&mut app, "level.svg");
+    press(&mut app, KeyCode::Esc);
+
+    // Rack mode, on the split CHEATERS WIN.
+    app.inputs.letters.set("RSCEWINETAH");
+    app.inputs.missing.clear();
+    app.inputs.focus = Focus::Letters;
+    ctrl(&mut app, 's');
+    let wanted = [id_of(&app, "cheaters"), id_of(&app, "win")];
+    let row = app.split.rows.iter().position(|split| {
+        split.words.len() == wanted.len() && wanted.iter().all(|id| split.words.contains(id))
+    });
+    app.list.selected = row.expect("CHEATERS WIN is not among the splits listed");
+    draw(&mut app, "rack.svg");
     std::fs::remove_dir_all(&save).ok();
+}
+
+/// Prints how long splitting a rack takes.
+#[test]
+#[ignore = "a profile, not a check: run with --ignored --nocapture; needs the installed game"]
+fn split_timings() {
+    use std::time::Instant;
+    let mut app = game_app();
+    app.split.on = true;
+    for letters in ["PERFECTIO", "RSCEWINETAH", "SOUPNEWFRYABCDET", "RSCEWINETAHPERFECTIO"] {
+        app.inputs.letters.set(letters);
+        let t = Instant::now();
+        app.refresh();
+        let ours = t.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "{letters:<22} {ours:>9.1} ms  {} splits{}",
+            app.list.total,
+            if app.split.cut { " (cut short)" } else { "" }
+        );
+    }
+}
+
+/// Rack mode lists the ways to spend the rack on several words at once.
+#[test]
+fn rack_mode() {
+    let mut app = fixture_app();
+    type_text(&mut app, "soupnewfryx");
+    ctrl(&mut app, 's');
+    let names = |app: &App, row: usize| -> Vec<String> {
+        app.split.rows[row].words.iter().map(|&id| word_of(app, id).to_string()).collect()
+    };
+    // SOUP, NEW and FRY leave the X; FORE takes letters each of them needs.
+    assert_eq!((app.split.rows.len(), app.list.total), (2, 2));
+    let first = (names(&app, 0), app.split.rows[0].left.as_str());
+    assert_eq!(first, (vec!["soup".into(), "fry".into(), "new".into()], "X"));
+    assert_eq!((names(&app, 1), app.split.rows[1].left.as_str()), (vec!["fore".into()], "NPSUWXY"));
+    let shown = screen(&mut app);
+    insta::assert_snapshot!(shown);
+    // Both mods get a bonus on the building beside them.
+    assert!(shown.contains("SEMANTIC BONUSES (2)") && !shown.contains("Semantic Bonuses"), "{shown}");
+
+    // Without the X it uses every letter, which the advanced search can ask for.
+    press(&mut app, KeyCode::Backspace);
+    assert!(app.split.rows[0].perfect());
+    assert!(screen(&mut app).contains("every letter used"));
+    type_text(&mut app, "x");
+    ctrl(&mut app, 'r');
+    hover(&mut app, "Every letter used");
+    type_text(&mut app, "y");
+    assert!(app.split.rows.is_empty());
+    type_text(&mut app, "a");
+    // A cap on the words gives the pairs.
+    hover(&mut app, "Max words");
+    type_text(&mut app, "2");
+    assert_eq!((app.split.rows.len(), app.split.rows[0].words.len()), (4, 2));
+    ctrl(&mut app, 'x');
+    assert_eq!(app.split.rows.len(), 2);
+    press(&mut app, KeyCode::Esc);
+
+    // The word's own criteria still say which words a split may hold.
+    app.search.kinds.insert(WordKind::Mod);
+    app.refresh();
+    assert_eq!(names(&app, 0), ["fry", "new"]);
+    app.search = Search::default();
+    app.refresh();
+
+    // A stat asked for is asked of the split: one of its words must have it, not each.
+    let soup_only: Vec<String> = app
+        .store
+        .stat_columns
+        .iter()
+        .filter(|name| {
+            let filter = Filter {
+                search: Search { stats: vec![(*name).clone()], ..Search::default() },
+                ..Filter::default()
+            };
+            let ids = app.store.search(&app.db, &filter, Sort::Alpha, None, 100).unwrap().ids;
+            ids.contains(&id_of(&app, "soup")) && !ids.contains(&id_of(&app, "fry"))
+        })
+        .cloned()
+        .collect();
+    assert!(!soup_only.is_empty());
+    app.search.stats = soup_only.into_iter().take(1).collect();
+    app.refresh();
+    assert_eq!(
+        (app.split.rows.len(), names(&app, 0)),
+        (1, vec!["soup".to_string(), "fry".into(), "new".into()])
+    );
+    app.search = Search::default();
+    app.refresh();
+
+    // A cursed word in a split is counted in the list and named in Details.
+    app.inputs.letters.set("DIREFRY");
+    app.refresh();
+    let shown = screen(&mut app);
+    assert!(shown.contains("Crs") && shown.contains("Cursed: 1") && shown.contains("CURSED"), "{shown}");
+    app.inputs.letters.set("SOUPNEWFRYX");
+    app.refresh();
+
+    // Its own orders.
+    ctrl(&mut app, 'k');
+    let shown = screen(&mut app);
+    assert!(shown.contains("total points") && !shown.contains("Only words with a bonus"), "{shown}");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!((app.split.sort, app.popup), (crate::split::SplitSort::Towers, None));
+    assert_eq!(names(&app, 0), ["fore"]);
+    press(&mut app, KeyCode::Down);
+
+    // Enter builds every word of the split; each is undone on its own.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!((app.built.used.len(), app.inputs.letters.as_str()), (3, "X"));
+    assert!(app.split.rows.is_empty());
+    ctrl(&mut app, 'z');
+    assert_eq!(app.built.used.len(), 2);
+
+    // And back to the words.
+    ctrl(&mut app, 's');
+    assert!(!app.split.on && !listed(&app).is_empty());
+    assert!(screen(&mut app).contains("Semantic Bonuses"));
+}
+
+/// The rack's letters the selected word would take are orange.
+#[test]
+fn rack_letters_in_use() {
+    let mut app = fixture_app();
+    type_text(&mut app, "soupnewfry");
+    select(&mut app, "new");
+    let backend = TestBackend::new(150, 36);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| app.draw(f)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let orange: String = (1..11u16)
+        .filter_map(|x| buffer.cell((x, 1)))
+        .filter(|cell| cell.fg == theme::ORANGE)
+        .map(|cell| cell.symbol().to_string())
+        .collect();
+    assert_eq!(orange, "NEW");
+}
+
+/// The box under Details turns over to the splits of the rack that use the selected word.
+#[test]
+fn splits_that_use_a_word() {
+    let mut app = fixture_app();
+    type_text(&mut app, "soupnewfryx");
+    select(&mut app, "soup");
+    let shown = screen(&mut app);
+    assert!(shown.contains(" Semantic Bonuses  Splits ") && !shown.contains("SOUP - "), "{shown}");
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    let shown = screen(&mut app);
+    assert!(shown.contains("SOUP FRY NEW") && shown.contains("Total: 1"), "{shown}");
+    let words = |app: &App| -> Vec<Vec<String>> {
+        let rows = &app.split.beside.as_ref().unwrap().rows;
+        rows.iter().map(|s| s.words.iter().map(|&id| word_of(app, id).to_string()).collect()).collect()
+    };
+    assert_eq!(words(&app), [["soup", "fry", "new"]]);
+    // It follows the selection: FORE leaves nothing else to spell.
+    select(&mut app, "fore");
+    screen(&mut app);
+    assert_eq!(words(&app), [["fore"]]);
+    // And the rack.
+    select(&mut app, "soup");
+    type_text(&mut app, "hot");
+    select(&mut app, "soup");
+    screen(&mut app);
+    assert!(words(&app).iter().all(|split| split.contains(&"soup".to_string())));
+    assert!(words(&app).len() > 1);
+    // A click on its name turns it back.
+    click(&mut app, " Semantic Bonuses ");
+    assert!(!app.split.side);
+    assert!(screen(&mut app).contains("Playable:"));
+}
+
+/// The word modal goes back and forward through what it has shown, a split
+/// has a modal of its own, and each table opens larger from its arrow.
+#[test]
+fn modal_history_racks_and_tables() {
+    let mut app = fixture_app();
+    type_text(&mut app, "soupnewfry");
+    let ids = |app: &App, words: [&str; 3]| words.map(|word| id_of(app, word));
+    let [soup, fry, new] = ids(&app, ["soup", "fry", "new"]);
+    let shown = |app: &App| app.word.as_ref().and_then(word::WordModal::unit);
+    app.open_word(soup);
+    app.open_word(fry);
+    app.open_word(new);
+    // Left and right, or the buttons.
+    press(&mut app, KeyCode::Left);
+    assert_eq!(shown(&app), Some(fry));
+    click(&mut app, "Back");
+    assert_eq!(shown(&app), Some(soup));
+    // At the oldest there is nowhere back to go, and no button for it.
+    press(&mut app, KeyCode::Left);
+    let screen_now = screen(&mut app);
+    assert!(shown(&app) == Some(soup) && !screen_now.contains("Back") && screen_now.contains("Forward"));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(shown(&app), Some(fry));
+    // Something new takes the place of what was ahead.
+    app.open_word(soup);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(shown(&app), Some(soup));
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Left);
+    assert_eq!(shown(&app), Some(soup));
+    // Only the last hundred are kept.
+    let modal = app.word.as_mut().unwrap();
+    for _ in 0..120 {
+        modal.remember(word::Shown::Word(fry));
+        modal.remember(word::Shown::Word(new));
+    }
+    assert_eq!(modal.place(), (99, 100));
+    press(&mut app, KeyCode::Esc);
+
+    // A row of splits, off its words, opens the split.
+    app.open_word(soup);
+    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 14, row);
+    let rack = screen(&mut app);
+    assert!(shown(&app).is_none() && app.popup == Some(Popup::Word));
+    assert!(
+        rack.contains(" Rack split ") && rack.contains("3 words") && rack.contains("FRY (mod)"),
+        "{rack}"
+    );
+    // Its words open, and back returns to it.
+    click(&mut app, "FRY (mod)");
+    assert_eq!(shown(&app), Some(fry));
+    press(&mut app, KeyCode::Left);
+    assert!(screen(&mut app).contains(" Rack split "));
+    press(&mut app, KeyCode::Left);
+    assert_eq!(shown(&app), Some(soup));
+
+    // The arrow after a table's name opens it larger; closing returns to the word.
+    let arrows = find_all(&mut app, "\u{2197}");
+    assert_eq!(arrows.len(), 2);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[0].0, arrows[0].1);
+    let table = screen(&mut app);
+    assert!(app.popup == Some(Popup::Table) && table.contains(" SOUP - Semantic Bonuses "), "{table}");
+    assert!(table.contains("Rating") && table.contains("Playable:"), "{table}");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!((app.popup, shown(&app)), (Some(Popup::Word), Some(soup)));
+    screen(&mut app);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[1].0, arrows[1].1);
+    let table = screen(&mut app);
+    assert!(table.contains(" SOUP - Rack splits ") && table.contains("Total: 1"), "{table}");
+    // A word in it opens that word.
+    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 9, row);
+    assert_eq!((app.popup, shown(&app)), (Some(Popup::Word), Some(new)));
+    press(&mut app, KeyCode::Esc);
+
+    // And from the box under Details.
+    select(&mut app, "soup");
+    let arrows = find_all(&mut app, "\u{2197}");
+    assert_eq!(arrows.len(), 1);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[0].0, arrows[0].1);
+    assert!(app.popup == Some(Popup::Table) && screen(&mut app).contains(" SOUP - Semantic Bonuses "));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.popup, None);
+}
+
+/// Rack mode's boxes ask for a word of the split, a word can be locked into
+/// every split, and one word of a split can be built on its own.
+#[test]
+fn rack_mode_filters_and_locks() {
+    let mut app = fixture_app();
+    type_text(&mut app, "soupnewfry");
+    ctrl(&mut app, 's');
+    let splits = |app: &App| -> Vec<String> {
+        let name = |id: &UnitId| word_of(app, *id).to_string();
+        app.split
+            .rows
+            .iter()
+            .map(|split| split.words.iter().map(name).collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    assert_eq!(splits(&app), ["soup fry new", "fore"]);
+    // No Off by box, and Tab passes over it.
+    assert!(!screen(&mut app).contains("Off by"));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.inputs.focus, Focus::Glob);
+    // One word of the split has to match the pattern.
+    type_text(&mut app, "ou");
+    assert_eq!(splits(&app), ["soup fry new"]);
+    // Each pattern wants a word of its own: the same one twice, two words.
+    type_text(&mut app, ", f?y");
+    assert_eq!(splits(&app), ["soup fry new"]);
+    type_text(&mut app, " ou");
+    assert!(splits(&app).is_empty());
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    type_text(&mut app, "e e");
+    assert!(splits(&app).is_empty());
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Backspace);
+    assert_eq!(splits(&app), ["soup fry new", "fore"]);
+    type_text(&mut app, " r");
+    assert_eq!(splits(&app), ["soup fry new"]);
+    for _ in 0..8 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    // The same of the condition.
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "kind = 'harvester'");
+    assert_eq!(splits(&app), ["soup fry new"]);
+    type_text(&mut app, " and len = 9");
+    assert!(splits(&app).is_empty());
+    for _ in 0..40 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    assert_eq!(splits(&app).len(), 2);
+
+    // Lock, under a word: only the splits with it.
+    press(&mut app, KeyCode::Down);
+    click(&mut app, " Lock ");
+    let fore = id_of(&app, "fore");
+    assert_eq!((splits(&app), &app.split.locked), (vec!["fore".to_string()], &vec![fore]));
+    let shown = screen(&mut app);
+    assert!(shown.contains("Locked: FORE \u{d7}") && shown.contains(" Unlock "), "{shown}");
+    // Let go from the list's title.
+    click(&mut app, "FORE \u{d7}");
+    assert!(app.split.locked.is_empty() && splits(&app).len() == 2);
+
+    // Build, under a word, builds that one; a lock on it goes with it.
+    click(&mut app, " Lock ");
+    click(&mut app, " Build ");
+    let soup = id_of(&app, "soup");
+    assert_eq!(app.built.used, [soup]);
+    assert!(app.split.locked.is_empty());
+    assert_eq!(app.inputs.letters.to_string(), "NEWFRY");
+    assert_eq!(splits(&app), ["fry new"]);
+}
+
+/// In word mode a word need match only one of the patterns.
+#[test]
+fn any_pattern() {
+    let mut app = fixture_app();
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "sou st?ne");
+    let mut found: Vec<&str> = app.list.ids.iter().map(|&id| word_of(&app, id)).collect();
+    found.sort_unstable();
+    assert_eq!(found, ["soup", "stone"]);
+}
+
+/// A rack can spell a word twice, and a pattern twice asks for that.
+#[test]
+fn the_same_word_twice() {
+    let mut app = fixture_app();
+    type_text(&mut app, "newnewfry");
+    ctrl(&mut app, 's');
+    let words = |app: &App, row: usize| -> Vec<String> {
+        app.split.rows[row].words.iter().map(|&id| word_of(app, id).to_string()).collect()
+    };
+    assert_eq!(words(&app, 0), ["fry", "new", "new"]);
+    assert!(app.split.rows[0].perfect());
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "new new");
+    assert_eq!(words(&app, 0), ["fry", "new", "new"]);
+    type_text(&mut app, " new");
+    assert!(app.split.rows.is_empty());
+    for _ in 0..12 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    // Building it spends both.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!((app.built.used.len(), app.inputs.letters.to_string().as_str()), (3, ""));
 }

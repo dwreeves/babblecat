@@ -1,0 +1,39 @@
+---
+source: src/tui/tests.rs
+expression: shown
+---
+┌Rack──────────────────────────────┐┌Pattern───────────────┐┌Condition───────────────────────────────────────────────────────────────────────────────┐
+│SOUPNEWFRYX                       ││                      ││                                                                                        │
+└──────────────────────────────────┘└──────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────┘
+ Level: none
+ Kind: all   Sort: total points   Search: none   Matches: 2
+ Loadout (0/5):
+ Used (0):
+┌ Rack splits ───────────────────────────────────────────────────────────────┐┌ Details ─────────────────────────────────────────────────────────────┐
+│  Words                                 Pts Twr Hrv Mod Crs Len Left   Bonus││3 words   Points: 21   Left: X                                        │
+│  SOUP FRY NEW                           21   0   1   2       4 X          2││SEMANTIC BONUSES (2): FRY → SOUP (+50%), NEW → SOUP (+50%)            │
+│  FORE                                    7   1   0   0       4 7           ││                                                                      │
+│                                                                            ││SOUP (harvester)                                              ▄█▀▀█▄  │
+│                                                                            ││HARVESTS: ore                                                 ▀██▄    │
+│                                                                            ││HP:       120                                                 ▄▄ ▀██  │
+│                                                                            ││ARMOR:    0                                                    ▀▀▀▀   │
+│                                                                            ││HARVEST:  1 (-1)                                                      │
+│                                                                            ││INTERVAL: 3.2s                                                        │
+│                                                                            ││RANGE:    3                                                           │
+│                                                                            ││SPECIAL:  Multi-Harvest 1.1                                           │
+│                                                                            ││♥ favorite  ● unlocked  ⭑ mastered                                    │
+│                                                                            ││ Build   Lock                                                         │
+│                                                                            ││                                                                      │
+│                                                                            ││FRY (mod)                                                             │
+│                                                                            ││+19 Dmg                                                               │
+│                                                                            ││♥ favorite  · known                                                   │
+│                                                                            ││ Build   Lock                                                         │
+│                                                                            ││                                                                      │
+│                                                                            ││NEW (mod)                                                             │
+│                                                                            ││+.2 Atk Spd                                                           │
+│                                                                            ││· known                                                               │
+│                                                                            ││ Build   Lock                                                         │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+└────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
+ Build all Enter   Undo ^Z   Word mode ^S   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   Options ^O   Help ^G   Quit ^Q

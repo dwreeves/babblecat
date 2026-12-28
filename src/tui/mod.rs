@@ -18,13 +18,16 @@ mod layout;
 mod modals;
 mod partners;
 mod search;
+mod split;
 mod table;
 mod theme;
+mod word;
 
 use crate::data::{Db, GamePaths, Kind, LOADOUT_MAX, LetterCounts, Unit, UnitId};
 use crate::filter::{self, Filter, Rules, Search, Sort};
 use crate::level::{Goal, Level, Mastery};
 use crate::semantic::Semantic;
+use crate::split::SplitSort;
 use crate::store::{PartnerKey, Store};
 use anyhow::Result;
 use field::TextField;
@@ -55,7 +58,10 @@ enum Popup {
     View,
     Used,
     Loadout,
-    Bonuses,
+    /// One word (its details, bonuses and rack splits) or one rack split.
+    Word,
+    /// One of a word's tables on its own, larger.
+    Table,
     Help,
 }
 
@@ -74,6 +80,11 @@ enum Action {
     /// Build the selected word: add it to the used list and spend its letters.
     Build,
     SetSort(Sort),
+    SetSplitSort(SplitSort),
+    /// Into rack mode, or back out of it.
+    ToggleSplit,
+    /// What the box under Details shows: the splits that use the word (true), or its bonuses.
+    Side(bool),
     ToggleBuiltOnly,
     SearchRow(usize),
     SearchAdjust(usize, bool),
@@ -91,9 +102,18 @@ enum Action {
     UsedClear,
     /// Add the word typed in the used-words modal, whatever the filters say.
     UsedAdd,
-    BonusRow(usize),
-    /// Open the full partner list with this row selected.
-    BonusOpenAt(usize),
+    /// Build this word, whichever is selected.
+    BuildWord(UnitId),
+    /// Rack mode: only the splits with this word, or no longer.
+    Lock(UnitId),
+    /// Open the modal of a word, or turn the open one to it.
+    Word(UnitId),
+    /// The same for a rack split: the row of that number in one of the tables of splits.
+    Rack(word::Rows, usize),
+    /// Back (false) or forward through what the modal has shown.
+    History(bool),
+    /// Open one of a word's tables on its own, larger.
+    Table(word::TableKind, UnitId),
 }
 
 /// The things the scroll wheel can act on; it acts on whichever is under the pointer.
@@ -102,7 +122,10 @@ enum Pane {
     List,
     Detail,
     BonusBox,
-    BonusModal,
+    WordDetail,
+    WordBonuses,
+    WordSplits,
+    Table,
     UsedModal,
     LevelModal,
     SearchModal,
@@ -114,9 +137,6 @@ const MAX_ROWS: usize = 5000;
 
 /// The orders the Sort modal offers.
 const SORTS: [Sort; 5] = [Sort::Rating, Sort::Budget, Sort::Points, Sort::Length, Sort::Alpha];
-
-/// Rows of the Sort modal: the orders, then the bonus-only tick box.
-const VIEW_ROWS: usize = SORTS.len() + 1;
 
 /// Screen areas and what each stands for, recorded while drawing.
 struct Regions<T> {
@@ -201,13 +221,6 @@ struct UsedModal {
     cursor: usize,
 }
 
-struct BonusModal {
-    cursor: usize,
-    offset: usize,
-    /// Rows visible when last drawn.
-    page: usize,
-}
-
 /// The scroll position of the Details pane, and the word it is for.
 struct Detail {
     offset: usize,
@@ -229,6 +242,8 @@ struct App {
     /// Options: show the Budget column.
     show_budget: bool,
     list: WordList,
+    /// Rack mode: the list shows splits of the rack, not words.
+    split: split::SplitView,
     detail: Detail,
     partners: Option<Partners>,
     /// First partner row shown in the bonus box.
@@ -241,7 +256,10 @@ struct App {
     loadout_modal: UsedModal,
     /// The modal to return to when this one closes.
     back: Option<Popup>,
-    bonus_modal: BonusModal,
+    /// The word whose modal is open, and what is known of it.
+    word: Option<word::WordModal>,
+    /// The table open on its own.
+    table: Option<word::TableModal>,
     /// The levels mastery goals are picked from.
     mastery: Mastery,
     /// The mastery goals worked out so far; `None` for a word that has none.
@@ -277,11 +295,18 @@ impl App {
             },
             sort: Sort::default(),
             search: Search::default(),
-            form: SearchForm { cursor: 0, typed_row: 0, digits: String::new(), offset: 0, shown: None },
+            form: SearchForm {
+                cursor: search::SPLIT_ROWS,
+                typed_row: 0,
+                digits: String::new(),
+                offset: 0,
+                shown: None,
+            },
             level: None,
             built: Built::default(),
             show_budget: false,
             list: WordList { ids: Vec::new(), total: 0, error: None, selected: 0, offset: 0, page: 10 },
+            split: split::SplitView::default(),
             detail: Detail { offset: 0, unit: None },
             partners: None,
             bonus_box_offset: 0,
@@ -291,7 +316,8 @@ impl App {
             used_modal: UsedModal { input: TextField::default(), cursor: 0 },
             loadout_modal: UsedModal { input: TextField::default(), cursor: 0 },
             back: None,
-            bonus_modal: BonusModal { cursor: 0, offset: 0, page: 10 },
+            word: None,
+            table: None,
             copied: None,
             undo: Vec::new(),
             help_offset: 0,
@@ -391,6 +417,10 @@ impl App {
 
     /// Runs the search again and puts the cursor back at the top.
     fn refresh(&mut self) {
+        if self.split.on {
+            return self.refresh_splits();
+        }
+        self.split.beside = None;
         let filter = self.filter();
         // "Bonus only" narrows the list to the mods with a bonus on something built.
         let bonus_only = self.built.only && !self.built.best.is_empty();
@@ -422,17 +452,30 @@ impl App {
     }
 
     fn move_by(&mut self, delta: isize) {
-        self.list.selected = layout::stepped(self.list.selected, delta, self.list.ids.len());
+        self.list.selected = layout::stepped(self.list.selected, delta, self.list_len());
     }
 
     /// Adds a word to the used list and takes its letters off the rack.
     fn build(&mut self, id: UnitId) {
+        self.spend(id);
+        self.used_changed();
+        self.refresh();
+    }
+
+    /// Puts a word in the used list and takes its letters off the rack,
+    /// without yet working out what that changes.
+    fn spend(&mut self, id: UnitId) {
         let word = self.db[id].word.to_uppercase();
         let taken: String = word.chars().filter(|&c| self.inputs.letters.take(c)).collect();
         self.built.used.push(id);
+        self.split.locked.retain(|locked| *locked != id);
         self.undo.push((id, taken));
-        self.used_changed();
-        self.refresh();
+    }
+
+    /// The orders the Sort modal offers now, and after them the bonus-only
+    /// tick box of the word list.
+    fn view_rows(&self) -> usize {
+        if self.split.on { SplitSort::ALL.len() } else { SORTS.len() + 1 }
     }
 
     /// Takes back the last word built that is still in the used list: it
@@ -463,7 +506,11 @@ impl App {
         while !self.quit {
             terminal.draw(|f| self.draw(f))?;
             // Catch the bonus box up as soon as the keys pause.
-            let wait = if self.partners_stale() { 10 } else { 250 };
+            let wait = if self.partners_stale() || self.word_splits_stale() || self.word_modal_stale() {
+                10
+            } else {
+                250
+            };
             if !event::poll(Duration::from_millis(wait))? {
                 self.update_partners();
                 continue;
