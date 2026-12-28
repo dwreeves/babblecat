@@ -1,0 +1,39 @@
+---
+source: src/tui/tests.rs
+expression: screen(&mut app)
+---
+┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
+│SOUPNEWFRY                        ││         ││                      ││                                                                             │
+└───┌ SOUP - Semantic Bonuses ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐───┘
+ Lev│ Playable: 2  Unplayable: 2  Restricted: 0  Total: 4                                                                                        │
+ Kin│Word                     Pts Rating Bonus Status     Need   Stats                                                                           │
+ Loa│FRY              MOD ♥·    9   13.5  +50% playable          +19 Dmg                                                                         │
+ Use│NEW              MOD  ·    6   10.5  +50% playable          +.2 Atk Spd                                                                     │
+┌ Wo│BURN             MOD       6   12.0  +50% unplayable B      +4 Burn Aura                                                                    │───┐
+│Wor│HOT              MOD       6   10.5  +50% unplayable HT     +3.8 Burn Aura                                                                  │   │
+│FRY│                                                                                                                                            │   │
+│FOR│                                                                                                                                            │   │
+│SOU│                                                                                                                                            │   │
+│NEW│                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │───┘
+│   │                                                                                                                                            │───┐
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │                                                                                                                                            │   │
+│   │  Close Esc                                                                                                                                 │   │
+└───└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘───┘
+ Build word Enter   Undo ^Z   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   All bonuses ^P   Options ^O   Help ^G   Quit ^Q

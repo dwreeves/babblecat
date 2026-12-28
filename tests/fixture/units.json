@@ -1,0 +1,296 @@
+{
+ "units": [
+  {
+   "word": "fire",
+   "kind": "TOWER",
+   "budget": 29.0,
+   "damage": 11.0,
+   "range": 4.0,
+   "attackInterval": 1.0,
+   "health": 100.0,
+   "armor": 1.0,
+   "specials": [
+    {
+     "name": "burn_aura",
+     "value": 3.0
+    }
+   ]
+  },
+  {
+   "word": "fore",
+   "kind": "TOWER",
+   "budget": 24.0,
+   "damage": 5.0,
+   "range": 5.0,
+   "attackInterval": 1.0,
+   "health": 100.0,
+   "armor": 1.0,
+   "specials": [
+    {
+     "name": "pierce",
+     "value": 6.0
+    }
+   ]
+  },
+  {
+   "word": "tin",
+   "kind": "TOWER",
+   "budget": 12.0,
+   "damage": 5.0,
+   "range": 4.0,
+   "attackInterval": 1.0,
+   "health": 100.0,
+   "armor": 3.0
+  },
+  {
+   "word": "stone",
+   "kind": "TOWER",
+   "budget": 40.0,
+   "damage": 5.0,
+   "range": 4.0,
+   "attackInterval": 1.4,
+   "health": 180.0,
+   "armor": 4.0
+  },
+  {
+   "word": "banana",
+   "kind": "TOWER",
+   "budget": 33.0,
+   "damage": 3.0,
+   "range": 4.0,
+   "attackInterval": 0.5,
+   "health": 100.0,
+   "armor": 1.0
+  },
+  {
+   "word": "axe",
+   "kind": "TOWER",
+   "budget": 31.0,
+   "damage": 9.0,
+   "range": 4.0,
+   "attackInterval": 1.0,
+   "health": 100.0,
+   "armor": 1.0,
+   "specials": [
+    {
+     "name": "pierce",
+     "value": 8.0
+    },
+    {
+     "name": "splash",
+     "value": 2.0
+    }
+   ]
+  },
+  {
+   "word": "retina",
+   "kind": "TOWER",
+   "budget": 36.0,
+   "damage": 4.0,
+   "range": 6.0,
+   "attackInterval": 1.0,
+   "health": 100.0,
+   "armor": 1.0
+  },
+  {
+   "word": "drillabilities",
+   "kind": "TOWER",
+   "budget": 50.0,
+   "damage": 5.0,
+   "range": 4.0,
+   "attackInterval": 1.0,
+   "health": 140.0,
+   "armor": 6.0
+  },
+  {
+   "word": "soup",
+   "kind": "HARVESTER",
+   "budget": 25.0,
+   "health": 120.0,
+   "harvestAmount": 1.0,
+   "harvestInterval": 3.2,
+   "harvestRange": 3.0,
+   "harvestResources": [
+    "ore"
+   ],
+   "specials": [
+    {
+     "name": "multi_harvest",
+     "value": 1.1
+    }
+   ]
+  },
+  {
+   "word": "farm",
+   "kind": "HARVESTER",
+   "budget": 27.0,
+   "health": 120.0,
+   "harvestAmount": 3.0,
+   "harvestInterval": 3.2,
+   "harvestRange": 3.0,
+   "harvestResources": [
+    "wood"
+   ]
+  },
+  {
+   "word": "mine",
+   "kind": "HARVESTER",
+   "budget": 38.0,
+   "health": 120.0,
+   "harvestAmount": 2.0,
+   "harvestInterval": 2.0,
+   "harvestRange": 4.0,
+   "harvestResources": [
+    "ore",
+    "crystal"
+   ]
+  },
+  {
+   "word": "fare",
+   "kind": "HARVESTER",
+   "budget": 15.0,
+   "health": 120.0,
+   "harvestAmount": 2.0,
+   "harvestInterval": 3.2,
+   "harvestRange": 3.0,
+   "harvestResources": [
+    "wood"
+   ]
+  },
+  {
+   "word": "fry",
+   "kind": "MODIFIER_ACTION",
+   "budget": 28.0,
+   "deltas": [
+    {
+     "stat": "damage",
+     "op": "add",
+     "value": 19.0
+    }
+   ]
+  },
+  {
+   "word": "burn",
+   "kind": "MODIFIER_ACTION",
+   "budget": 22.0,
+   "deltas": [
+    {
+     "stat": "burn_aura",
+     "op": "grant",
+     "value": 4.0
+    }
+   ]
+  },
+  {
+   "word": "retain",
+   "kind": "MODIFIER_ACTION",
+   "budget": 30.0,
+   "deltas": [
+    {
+     "stat": "health",
+     "op": "mult",
+     "value": 1.2
+    }
+   ]
+  },
+  {
+   "word": "hot",
+   "kind": "MODIFIER_QUALITY",
+   "budget": 19.0,
+   "deltas": [
+    {
+     "stat": "burn_aura",
+     "op": "grant",
+     "value": 3.8
+    }
+   ]
+  },
+  {
+   "word": "new",
+   "kind": "MODIFIER_QUALITY",
+   "budget": 14.0,
+   "deltas": [
+    {
+     "stat": "attack_speed",
+     "op": "add",
+     "value": 0.2
+    }
+   ]
+  },
+  {
+   "word": "old",
+   "kind": "MODIFIER_QUALITY",
+   "budget": 13.0,
+   "deltas": [
+    {
+     "stat": "damage",
+     "op": "mult",
+     "value": 0.9
+    },
+    {
+     "stat": "range",
+     "op": "add",
+     "value": 1.0
+    }
+   ]
+  },
+  {
+   "word": "fine",
+   "kind": "MODIFIER_QUALITY",
+   "budget": 21.0,
+   "deltas": [
+    {
+     "stat": "pierce",
+     "op": "add",
+     "value": 5.0
+    }
+   ]
+  },
+  {
+   "word": "dire",
+   "kind": "MODIFIER_QUALITY",
+   "budget": 35.0,
+   "deltas": [
+    {
+     "stat": "damage",
+     "op": "add",
+     "value": 30.0
+    }
+   ]
+  },
+  {
+   "word": "nope",
+   "kind": "TOWER",
+   "budget": 10.0,
+   "damage": 5.0,
+   "range": 4.0,
+   "attackInterval": 1.0,
+   "health": 100.0,
+   "armor": 1.0
+  }
+ ],
+ "defaults": [
+  {
+   "word": "__default__",
+   "kind": "TOWER",
+   "budget": 127.1,
+   "damage": 5.0,
+   "range": 4.0,
+   "attackInterval": 1.0,
+   "health": 100.0,
+   "armor": 1.0
+  },
+  {
+   "word": "__default__",
+   "kind": "HARVESTER",
+   "budget": 127.1,
+   "health": 120.0,
+   "harvestAmount": 2.0,
+   "harvestInterval": 3.2,
+   "harvestRange": 3.0,
+   "harvestResources": [
+    "wood"
+   ]
+  }
+ ]
+}

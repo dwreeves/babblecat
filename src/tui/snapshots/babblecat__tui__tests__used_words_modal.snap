@@ -1,0 +1,39 @@
+---
+source: src/tui/tests.rs
+expression: screen(&mut app)
+---
+┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
+│NEWFRY                            ││         ││                      ││                                                                             │
+└──────────────────────────────────┘└─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────┘
+ Level: none
+ Kind: all   Sort: rating   Search: none   Matches: 2
+ Loadout (0/5):
+ Used (2): STONE  SOUP
+┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ─────────────────────────────────────────────────────────────┐
+│Word                     Pts Rating Bonus Stats                             ││FRY (mod)                                                             │
+│FRY              MOD ♥·    9   13.5   ⭑   +19 Dmg                           ││+19 Dmg                                                               │
+│NEW              MOD  ·    6   10.5   ⭑   +.2 Atk Spd                       ││♥ favorite  · known                                                   │
+│                                                                            ││                                                                      │
+│                             ┌ Used words (2) ────────────────────────────────────────────────────────────────────────┐                             │
+│                             │┌Add word──────────────────────────────┐                                                │                             │
+│                             ││                                      │                                                │%)                           │
+│                             │└──────────────────────────────────────┘                                                │                             │
+│                             │ Word                     Pts Rating Stats                                              │                             │
+│                             │ STONE            TWR  ●⭒   5   12.5 HP 180, ARMOR 4, ATK SPD 1.71 (0.89/sec) (-.29)    │                             │
+│                             │ SOUP             HRV ♥●⭑   6   12.0 ore, HARVEST 1 (-1), Multi-Harvest 1.1             │                             │
+│                             │                                                                                        │                             │
+│                             │                                                                                        │─────────────────────────────┘
+│                             │  Add Enter   Remove selected Del   Clear all ^X   Close Esc                            │─────────────────────────────┐
+│                             └────────────────────────────────────────────────────────────────────────────────────────┘ Status     Stats            │
+│                                                                            ││STONE            TWR  ●⭒   5   12.5  +50% built      HP 180, ARMOR 4, │
+│                                                                            ││SOUP             HRV ♥●⭑   6   12.0  +50% built      ore, HARVEST 1 (-│
+│                                                                            ││FIRE             TWR       7   13.0  +50% unplayable DMG 21, Burn Aura│
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+└────────────────────────────────────────────────────────────────────────────┘└ Built: 2  Playable: 0  Unplayable: 1  Restricted: 0  Total: 3 ───────┘
+ Build word Enter   Undo ^Z   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   All bonuses ^P   Options ^O   Help ^G   Quit ^Q

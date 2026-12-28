@@ -1,0 +1,39 @@
+---
+source: src/tui/tests.rs
+expression: screen(&mut app)
+---
+┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
+│SOUPNEWFRY                        ││         ││                      ││                                                                             │
+└──────────────────────────────────┘└─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────┘
+ Level: none
+ Kind: all   Sort: rating   Search: none   Matches: 4
+ Loadout (0/5):
+ Used (0):
+┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ─────────────────────────────────────────────────────────────┐
+│Word                     Pts Rating Stats                                   ││SOUP (harvester)                                        ████████      │
+│FRY              MOD ♥·    9   13.5 +19 Dmg                                 ││HARVESTS: ore                                         ████▓▓▓▓████    │
+│FORE             TWR       7   13.0 RANGE 6.32, Pierce 6                    ││HP:       120                                       ▓▓██████▓▓▓▓      │
+│SOUP             HRV ♥●⭑   6   12.0 ore, HARVEST 1 (-1), Multi-Harvest 1.1  ││ARMOR:    0                                         ▓▓▓▓██████        │
+│NEW              MOD  ·    6   10.5 +.2 Atk Spd                             ││HARVEST:  1 (-1)                                      ▓▓▓▓▓▓██████    │
+│                                                                            ││INTERVAL: 3.2s                                        ████▓▓▓▓████    │
+│                                                                            ││RANGE:    3                                         ▓▓▓▓████████      │
+│                                                                            ││SPECIAL:  Multi-Harvest 1.1                           ▓▓▓▓▓▓▓▓        │
+│                                                                            ││♥ favorite  ● unlocked  ⭑ mastered                                    │
+│                                                                            ││                                                                      │
+│                                                                            ││n. A liquid meal, usually served hot.                                 │
+│                                                                            ││                                                                      │
+│                                                                            │└ scroll for more ─────────────────────────────────────────────────────┘
+│                                                                            │┌ SOUP - Semantic Bonuses ─────────────────────────────────────────────┐
+│                                                                            ││Word                     Pts Rating Bonus Status     Stats            │
+│                                                                            ││FRY              MOD ♥·    9   13.5  +50% playable   +19 Dmg          │
+│                                                                            ││NEW              MOD  ·    6   10.5  +50% playable   +.2 Atk Spd      │
+│                                                                            ││BURN             MOD       6   12.0  +50% unplayable +4 Burn Aura     │
+│                                                                            ││HOT              MOD       6   10.5  +50% unplayable +3.8 Burn Aura   │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+└────────────────────────────────────────────────────────────────────────────┘└ Playable: 2  Unplayable: 2  Restricted: 0  Total: 4 ─────────────────┘
+ Build word Enter   Undo ^Z   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   All bonuses ^P   Options ^O   Help ^G   Quit ^Q

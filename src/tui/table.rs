@@ -1,0 +1,264 @@
+//! The one table of words, shared by the word list, the bonus box, the bonus
+//! modal, the loadout and the used words.
+
+use super::partners::Fit;
+use super::partners::{PartnerData, Status};
+use super::theme::{accent, dim, kind_color, lacking, marks, pct, styled};
+use crate::data::{Db, LetterCounts, UnitId};
+use crate::level::Level;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Cell, Row, Table};
+use std::collections::HashMap;
+
+/// The one table of words. The word list, the bonus box and the bonus modal
+/// all draw through this, so a column or style change lands in all three.
+pub(super) struct WordTable<'a> {
+    pub(super) ids: &'a [UnitId],
+    /// The first row shown.
+    pub(super) offset: usize,
+    pub(super) selected: Option<usize>,
+    /// When the rows are bonus partners: adds Bonus and Status columns and
+    /// grays out the unplayable ones.
+    pub(super) partners: Option<&'a PartnerData>,
+    /// Adds the Budget column.
+    pub(super) budget: bool,
+    /// The rack; adds the Need column listing the letters each word lacks.
+    pub(super) need: Option<LetterCounts>,
+    /// Adds the Bonus column: a star for a word with a bonus with something used.
+    pub(super) built_fits: Option<&'a HashMap<UnitId, Vec<Fit>>>,
+    /// When the rows are a loadout: the level, to strike out the buildings
+    /// it won't let start.
+    pub(super) level: Option<&'a Level>,
+}
+
+/// The columns, in the order they are shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Col {
+    Word,
+    Kind,
+    /// What the save says: favorite, unlocked, mastery.
+    Marks,
+    Pts,
+    Rating,
+    Budget,
+    /// A partner's bonus, as a percentage.
+    Share,
+    /// Whether a partner can be played.
+    Status,
+    Need,
+    /// A star for a word with a bonus with something built.
+    Star,
+    Stats,
+}
+
+/// The columns given up as the table narrows, first to last: the numbers,
+/// then the stats, the save's marks and the kind. The word is never given up.
+const FOLDS: [Col; 10] = [
+    Col::Star,
+    Col::Need,
+    Col::Budget,
+    Col::Status,
+    Col::Share,
+    Col::Rating,
+    Col::Pts,
+    Col::Stats,
+    Col::Marks,
+    Col::Kind,
+];
+
+/// The word column's width where there is room for it.
+const WORD_WIDTH: u16 = 16;
+
+impl Col {
+    const ALL: [Col; 11] = [
+        Col::Word,
+        Col::Kind,
+        Col::Marks,
+        Col::Pts,
+        Col::Rating,
+        Col::Budget,
+        Col::Share,
+        Col::Status,
+        Col::Need,
+        Col::Star,
+        Col::Stats,
+    ];
+
+    fn header(self) -> &'static str {
+        match self {
+            Col::Word => "Word",
+            Col::Kind | Col::Marks => "",
+            Col::Pts => "Pts",
+            Col::Rating => "Rating",
+            Col::Budget => "Budget",
+            Col::Share | Col::Star => "Bonus",
+            Col::Status => "Status",
+            Col::Need => "Need",
+            Col::Stats => "Stats",
+        }
+    }
+
+    /// The least width the column is shown at; `word` is the longest word in view.
+    fn width(self, word: u16) -> u16 {
+        match self {
+            Col::Word => word,
+            Col::Kind | Col::Marks | Col::Pts => 3,
+            Col::Rating | Col::Budget | Col::Need => 6,
+            Col::Share | Col::Star => 5,
+            Col::Status => 10,
+            // Narrower than this the stats say too little to be worth the numbers' room.
+            Col::Stats => 16,
+        }
+    }
+}
+
+/// A word in capitals. With a rack, the letters it can't supply are marked:
+/// each letter is taken from the rack in turn, and those left over stand out.
+fn spelled(word: &str, rack: Option<&LetterCounts>) -> Line<'static> {
+    let Some(rack) = rack else { return Line::from(word.to_uppercase()) };
+    let mut taken: HashMap<u8, u8> = HashMap::new();
+    let letters = word.bytes().map(|letter| {
+        let n = taken.entry(letter).or_insert(0);
+        *n = n.saturating_add(1);
+        let style = if *n > rack.get(letter) { lacking() } else { Style::new() };
+        Span::styled(char::from(letter.to_ascii_uppercase()).to_string(), style)
+    });
+    Line::from(letters.collect::<Vec<_>>())
+}
+
+impl WordTable<'_> {
+    /// Rows that fit in `area` under the header.
+    pub(super) fn page(area: Rect) -> usize {
+        usize::from(area.height.saturating_sub(1)).max(1)
+    }
+
+    /// Draws the table and returns the index and screen row of each word shown.
+    /// Where it is too narrow for every column, columns are given up in the
+    /// order of `FOLDS`.
+    pub(super) fn render(&self, db: &Db, f: &mut Frame, area: Rect) -> Vec<(usize, Rect)> {
+        let visible: Vec<(usize, UnitId)> =
+            self.ids.iter().copied().enumerate().skip(self.offset).take(Self::page(area)).collect();
+        // The word is shown whole: its column is as wide as the longest one in view.
+        let longest = visible.iter().map(|&(_, id)| db[id].word.len()).max().unwrap_or(0).max(4);
+        let longest = u16::try_from(longest).unwrap_or(u16::MAX);
+        // The save's marks sit beside the kind, when there is a save.
+        let has = |col| match col {
+            Col::Marks => !db.save.is_empty(),
+            Col::Budget => self.budget,
+            Col::Share | Col::Status => self.partners.is_some(),
+            Col::Need => self.need.is_some(),
+            Col::Star => self.built_fits.is_some(),
+            _ => true,
+        };
+        // It keeps its usual width while only the numbers need to go.
+        let usual = longest.max(WORD_WIDTH);
+        let mut cols: Vec<(Col, u16)> =
+            Col::ALL.into_iter().filter(|&col| has(col)).map(|col| (col, col.width(usual))).collect();
+        // Each column but the last is followed by a space.
+        let taken = |cols: &[(Col, u16)]| cols.iter().map(|&(_, width)| width.saturating_add(1)).sum::<u16>();
+        let room = area.width.saturating_add(1);
+        for fold in FOLDS {
+            if taken(&cols) <= room {
+                break;
+            }
+            // Before anything but a number goes, the word's own padding does.
+            if fold == Col::Stats
+                && let Some((_, width)) = cols.first_mut()
+            {
+                *width = longest;
+                if taken(&cols) <= room {
+                    break;
+                }
+            }
+            cols.retain(|&(col, _)| col != fold);
+        }
+        let header: Vec<&str> = cols.iter().map(|&(col, _)| col.header()).collect();
+        let widths: Vec<Constraint> = cols
+            .iter()
+            .map(
+                |&(col, width)| {
+                    if col == Col::Stats { Constraint::Min(width) } else { Constraint::Length(width) }
+                },
+            )
+            .collect();
+
+        let mut rows = Vec::new();
+        let mut shown = Vec::new();
+        for (&(n, id), y) in visible.iter().zip(area.y + 1..) {
+            let u = &db[id];
+            let status = self.partners.map(|d| d.status(n));
+            let off = matches!(status, Some(Status::Unplayable | Status::Restricted));
+            let colored = |cell: Cell<'static>, style: Style| if off { cell } else { cell.style(style) };
+            // Something built needs no letters.
+            let rack = self.need.as_ref().filter(|_| status != Some(Status::Built));
+            let cell = |col: Col| match col {
+                Col::Word => {
+                    let barred = self.level.is_some_and(|level| !level.starters.allow(&u.word));
+                    let word = spelled(&u.word, rack);
+                    Cell::from(if barred { word.style(super::theme::barred()) } else { word })
+                }
+                Col::Kind => colored(Cell::from(u.kind().short()), Style::new().fg(kind_color(u.kind()))),
+                Col::Marks => Cell::from(marks(db.save.marks(&u.word), !off)),
+                Col::Pts => Cell::from(format!("{:>3}", u.points)),
+                Col::Rating => Cell::from(format!("{:>6.1}", u.rating())),
+                Col::Budget => Cell::from(format!("{:>6.1}", u.budget)),
+                Col::Share => Cell::from(format!(
+                    "{:>5}",
+                    self.partners.map(|d| pct(d.fraction(id))).unwrap_or_default()
+                )),
+                Col::Status => match status {
+                    Some(Status::Built) => Cell::from("built").style(accent()),
+                    Some(Status::Playable) => Cell::from("playable"),
+                    Some(Status::Restricted) => Cell::from("restricted").style(Style::new().fg(Color::Red)),
+                    _ => Cell::from("unplayable"),
+                },
+                Col::Need => {
+                    let lacks = match (&self.need, status) {
+                        (
+                            Some(rack),
+                            Some(Status::Unplayable | Status::Playable | Status::Restricted) | None,
+                        ) => u.counts.missing_from(rack),
+                        _ => String::new(),
+                    };
+                    Cell::from(if lacks.len() > 6 { lacks.len().to_string() } else { lacks }).style(lacking())
+                }
+                Col::Star => {
+                    let fits = self.built_fits.is_some_and(|fits| fits.contains_key(&id));
+                    colored(Cell::from(if fits { "  \u{2b51}" } else { "" }), accent())
+                }
+                Col::Stats => Cell::from(styled(&u.summary(), !off)),
+            };
+            let cells: Vec<Cell> = cols.iter().map(|&(col, _)| cell(col)).collect();
+            let mut style = if off { dim() } else { Style::new() };
+            if self.selected == Some(n) {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            rows.push(Row::new(cells).style(style));
+            shown.push((n, Rect::new(area.x, y, area.width, 1)));
+        }
+        f.render_widget(Table::new(rows, widths).header(Row::new(header).style(dim())), area);
+        shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With PAZZ on the rack JAZZ lacks its J; with PAZ, its second Z too.
+    #[test]
+    fn letters_the_rack_lacks_are_marked() {
+        let marked = |word: &str, rack: &str| -> String {
+            let line = spelled(word, Some(&LetterCounts::of(rack)));
+            line.spans.iter().filter(|s| s.style == lacking()).map(|s| s.content.as_ref()).collect()
+        };
+        assert_eq!(marked("jazz", "PAZZ"), "J");
+        assert_eq!(marked("jazz", "PAZ"), "JZ");
+        assert_eq!(marked("zap", "PAZZ"), "");
+        // Without a rack the word is plain.
+        assert_eq!(spelled("jazz", None), Line::from("JAZZ"));
+    }
+}

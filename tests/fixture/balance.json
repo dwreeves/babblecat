@@ -1,0 +1,27 @@
+{
+ "cost": [
+  {
+   "stat": "damage",
+   "value": 2.0
+  },
+  {
+   "stat": "range",
+   "value": 6.0
+  },
+  {
+   "stat": "armor",
+   "value": 3.0
+  },
+  {
+   "stat": "pierce",
+   "value": 10.0
+  },
+  {
+   "stat": "attack_speed",
+   "value": 22.0
+  }
+ ],
+ "towerDamageBaselineScale": 3.0,
+ "towerRangeBaselineScale": 1.33,
+ "harvesterRangeBonusScale": 1.4
+}

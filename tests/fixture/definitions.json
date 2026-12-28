@@ -1,0 +1,34 @@
+{
+ "defs": [
+  {
+   "w": "fire",
+   "p": "n",
+   "d": "Flames given off by something burning."
+  },
+  {
+   "w": "soup",
+   "p": "n",
+   "d": "A liquid meal, usually served hot."
+  },
+  {
+   "w": "fry",
+   "p": "v",
+   "d": "To cook in hot fat."
+  },
+  {
+   "w": "hot",
+   "p": "adj",
+   "d": "Having a high temperature."
+  },
+  {
+   "w": "stone",
+   "p": "n",
+   "d": "A piece of rock."
+  },
+  {
+   "w": "mine",
+   "p": "n",
+   "d": "A pit from which ore is dug."
+  }
+ ]
+}

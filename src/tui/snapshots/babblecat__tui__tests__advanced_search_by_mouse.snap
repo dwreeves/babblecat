@@ -1,0 +1,39 @@
+---
+source: src/tui/tests.rs
+expression: screen(&mut app)
+---
+┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
+│                                  ││         ││                      ││                                                                             │
+└──────────────────────────────────┘└─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────┘
+ Level: none                   ┌ Advanced search ─────────────────────────────────────────────────────────────────────┐
+ Kind: all   Sort: rating   Sea│ Kind                            [ ] tower  [ ] harvester  [ ] mod                    │  Matches: 0
+ Loadout (0/5):                │ Harvests                        [✓] wood  [✓] ore  [ ] crystal                       │
+ Used (0):                     │ Status                          [ ] known  [ ] unlocked  [ ] favorite                │
+┌ Words ───────────────────────│                                 [ ] mastered  [ ] partially mastered                 │──────────────────────────────┐
+│Word                     Pts R│ Min length                      <  4             >                                   │                              │
+│                              │ Max length                      <  any           >                                   │                              │
+│                              │ Min letter points               <  0             >                                   │                              │
+│                              │ Valuable letters                <  0             >                                   │                              │
+│                              │   each worth at least           <  2             >                                   │                              │
+│                              │ Double letter                   ( ) any  ( ) required  (o) forbidden                 │                              │
+│                              │ Repeated letters                <  0             >                                   │                              │
+│                              │ Starts with                     ( ) any  ( ) vowel  (o) consonant                    │                              │
+│                              │ Ends with                       (o) any  ( ) vowel  ( ) consonant                    │                              │
+│                              │ Same first and last letter      (o) any  ( ) yes                                     │                              │
+│                              │ Palindrome                      (o) any  ( ) yes  ( ) no                             │                              │
+│                              │ Includes letter                 <  any           >                                   │                              │
+│                              │ Max consonants                  <  any           >                                   │──────────────────────────────┘
+│                              │ Max vowels                      <  any           >                                   │──────────────────────────────┐
+│                              │ Cursed                          (o) any  ( ) yes  ( ) no                             │                              │
+│                              │                                                                                      │                              │
+│                              │ Has stat                                                                             │                              │
+│                              │ [ ] Atk Spd          [ ] Burn Aura        [ ] Hrv Spd          [ ] Multi-Harvest     │                              │
+│                              │ [✓] Pierce           [ ] Splash                                                      │                              │
+│                              │                                                                                      │                              │
+│                              │ len >= 4 AND doubled = 0 AND first_edge <> 1 AND contains(resources, 'wood') AND     │                              │
+│                              │ contains(resources, 'ore') AND "pierce" > 0                                          │                              │
+│                              │                                                                                      │                              │
+│                              │  Copy ^Y   Reset ^X   Close Esc                                                      │                              │
+│                              └──────────────────────────────────────────────────────────────────────────────────────┘                              │
+└────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
+ Build word Enter   Undo ^Z   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   All bonuses ^P   Options ^O   Help ^G   Quit ^Q

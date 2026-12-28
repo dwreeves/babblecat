@@ -1,0 +1,265 @@
+//! A word of the game and the building or modifier it makes.
+
+use serde::Deserialize;
+
+/// A colour as red, green, blue.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct Rgb(pub(crate) u8, pub(crate) u8, pub(crate) u8);
+
+/// Identifies a word: its position in `Db::units`. Only `Db` makes these, so
+/// one always names a word that exists.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub(crate) struct UnitId(u32);
+
+impl UnitId {
+    pub(super) fn from_index(index: usize) -> Option<UnitId> {
+        u32::try_from(index).ok().map(UnitId)
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The id as the store's `id` column holds it.
+    pub(crate) fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+/// Position of an ASCII letter in the alphabet, either case.
+fn letter_index(letter: u8) -> Option<usize> {
+    letter.is_ascii_alphabetic().then(|| usize::from(letter.to_ascii_lowercase() - b'a'))
+}
+
+/// Scrabble point value of a letter, as the game's `Letters.Value` defines it.
+pub(crate) fn letter_value(c: u8) -> u32 {
+    match c.to_ascii_lowercase() {
+        b'a' | b'e' | b'i' | b'o' | b'u' | b'l' | b'n' | b's' | b't' | b'r' => 1,
+        b'd' | b'g' => 2,
+        b'b' | b'c' | b'm' | b'p' => 3,
+        b'f' | b'h' | b'v' | b'w' | b'y' => 4,
+        b'k' => 5,
+        b'j' | b'x' => 8,
+        b'q' | b'z' => 10,
+        _ => 0,
+    }
+}
+
+/// How many of each letter a word or a rack holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct LetterCounts([u8; 26]);
+
+impl LetterCounts {
+    /// Counts the letters of `text`, ignoring case and anything that isn't a letter.
+    pub(crate) fn of(text: &str) -> LetterCounts {
+        let mut counts = LetterCounts::default();
+        for slot in text.bytes().filter_map(letter_index) {
+            if let Some(n) = counts.0.get_mut(slot) {
+                *n = n.saturating_add(1);
+            }
+        }
+        counts
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.iter().all(|&n| n == 0)
+    }
+
+    /// How many of `letter` there are.
+    pub(crate) fn get(&self, letter: u8) -> u8 {
+        letter_index(letter).and_then(|i| self.0.get(i)).copied().unwrap_or(0)
+    }
+
+    /// Each letter, lowercase, with its count, from `a` to `z`.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (char, u8)> + '_ {
+        ('a'..='z').zip(self.0)
+    }
+
+    /// The counts alone, from `a` to `z`.
+    pub(crate) fn counts(&self) -> impl Iterator<Item = u8> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// The letters this needs that `rack` lacks, uppercase, in alphabetical order.
+    pub(crate) fn missing_from(&self, rack: &LetterCounts) -> String {
+        let mut out = String::new();
+        for ((letter, need), have) in self.iter().zip(rack.counts()) {
+            for _ in have..need {
+                out.push(letter.to_ascii_uppercase());
+            }
+        }
+        out
+    }
+}
+
+/// What a word makes. The two modifier kinds are both shown as "mod".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Tower,
+    Harvester,
+    Action,
+    Quality,
+    Other,
+}
+
+impl Kind {
+    /// From the `kind` of a `units.json` entry.
+    pub(super) fn parse(s: &str) -> Kind {
+        match s {
+            "TOWER" => Kind::Tower,
+            "HARVESTER" => Kind::Harvester,
+            "MODIFIER_ACTION" => Kind::Action,
+            "MODIFIER_QUALITY" => Kind::Quality,
+            _ => Kind::Other,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Kind::Tower => "tower",
+            Kind::Harvester => "harvester",
+            Kind::Action | Kind::Quality => "mod",
+            Kind::Other => "other",
+        }
+    }
+
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            Kind::Tower => "TWR",
+            Kind::Harvester => "HRV",
+            Kind::Action | Kind::Quality => "MOD",
+            Kind::Other => "???",
+        }
+    }
+
+    pub(crate) fn is_building(self) -> bool {
+        matches!(self, Kind::Tower | Kind::Harvester)
+    }
+
+    pub(crate) fn is_mod(self) -> bool {
+        matches!(self, Kind::Action | Kind::Quality)
+    }
+}
+
+/// A special ability of a building, e.g. pierce 3.
+#[derive(Deserialize, Clone, Debug)]
+pub(crate) struct Special {
+    pub(crate) name: String,
+    pub(crate) value: f32,
+}
+
+/// How a modifier changes a stat.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Op {
+    Add,
+    Mult,
+    Grant,
+    /// An operation this version doesn't know; shown like `Add`.
+    #[serde(other)]
+    Other,
+}
+
+/// A change a modifier makes to the building it is put on.
+#[derive(Deserialize, Clone, Debug)]
+pub(crate) struct Delta {
+    pub(crate) stat: String,
+    pub(crate) op: Op,
+    pub(crate) value: f32,
+}
+
+/// A building stat: its value, and how far that is from the standard building's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Measure {
+    pub(crate) value: f32,
+    pub(crate) delta: f32,
+}
+
+pub(crate) struct Tower {
+    pub(crate) health: Measure,
+    pub(crate) armor: Measure,
+    pub(crate) damage: Measure,
+    pub(crate) range: Measure,
+    /// Seconds between shots.
+    pub(crate) attack_interval: f32,
+}
+
+impl Tower {
+    /// How much faster than the standard tower it shoots, as the
+    /// `attack_speed` stat counts it: 0 is standard, 1 is twice as fast.
+    pub(crate) fn speed_bonus(&self) -> f32 {
+        1.0 / self.attack_interval.max(0.01) - 1.0
+    }
+}
+
+pub(crate) struct Harvester {
+    pub(crate) health: Measure,
+    pub(crate) armor: Measure,
+    pub(crate) amount: Measure,
+    /// Seconds between harvests; a negative delta is faster than standard.
+    pub(crate) interval: Measure,
+    pub(crate) range: Measure,
+    pub(crate) resources: Vec<String>,
+}
+
+impl Harvester {
+    /// How much faster than the standard harvester it works, counted like
+    /// `Tower::speed_bonus`.
+    pub(crate) fn speed_bonus(&self) -> f32 {
+        let standard = self.interval.value - self.interval.delta;
+        standard / self.interval.value.max(0.01) - 1.0
+    }
+}
+
+/// What a word makes, with the stats only that kind of thing has.
+pub(crate) enum Body {
+    Tower(Tower),
+    Harvester(Harvester),
+    Action,
+    Quality,
+    Other,
+}
+
+pub(crate) struct Unit {
+    /// Lowercase.
+    pub(crate) word: String,
+    pub(crate) budget: f32,
+    /// Sum of the letter point values.
+    pub(crate) points: u32,
+    pub(crate) counts: LetterCounts,
+    pub(crate) body: Body,
+    pub(crate) specials: Vec<Special>,
+    pub(crate) deltas: Vec<Delta>,
+    /// Part of speech.
+    pub(crate) pos: String,
+    pub(crate) definition: String,
+    /// The colour the game paints this building's letter (`TowerFinish`).
+    pub(crate) color: Rgb,
+}
+
+impl Unit {
+    pub(crate) fn kind(&self) -> Kind {
+        match self.body {
+            Body::Tower(_) => Kind::Tower,
+            Body::Harvester(_) => Kind::Harvester,
+            Body::Action => Kind::Action,
+            Body::Quality => Kind::Quality,
+            Body::Other => Kind::Other,
+        }
+    }
+
+    /// How much faster than the standard building of its kind this one works.
+    /// `None` for a modifier.
+    pub(crate) fn speed_bonus(&self) -> Option<f32> {
+        match &self.body {
+            Body::Tower(t) => Some(t.speed_bonus()),
+            Body::Harvester(h) => Some(h.speed_bonus()),
+            _ => None,
+        }
+    }
+
+    /// The game's power rating of a word: letter points plus 1.5 per letter.
+    pub(crate) fn rating(&self) -> f32 {
+        self.points as f32 + 1.5 * self.word.len() as f32
+    }
+}

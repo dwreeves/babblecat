@@ -1,0 +1,39 @@
+---
+source: src/tui/tests.rs
+expression: screen(&mut app)
+---
+┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
+│                                  ││         ││                      ││                                                                             │
+└──────────────────────────────────┘└─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────┘
+ Level: none
+ Kind: all   Sort: rating   Search: none   Matches: 20
+ Loadout (0/5):
+ Used (0):
+┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ─────────────────────────────────────────────────────────────┐
+│Word                     Pts Rating Stats                                   ││DRILLABILITIES (tower)                                ██████████      │
+│DRILLABILITIES   TWR      17   38.0 HP 140, ARMOR 6                         ││HP:      140                                        ▓▓▓▓████▓▓████    │
+│BANANA           TWR       8   17.0 DMG 13 (-2), ATK SPD 3 (1.37/sec)       ││ARMOR:   6                                            ▓▓████▓▓▓▓████  │
+│RETINA           TWR       6   15.0 DMG 14 (-1┌ Sort ────────────────────────────────────────────────┐                              ▓▓████  ▓▓████  │
+│RETAIN           MOD       6   15.0 x1.2 Healt│ Sort by                                              │                              ▓▓████  ▓▓████  │
+│FARM             HRV       9   15.0 wood, HARV│ (o) rating                                           │                              ▓▓████  ████    │
+│AXE              TWR      10   14.5 DMG 19, Pi│ ( ) budget                                           │                              ██████████      │
+│FRY              MOD ♥·    9   13.5 +19 Dmg   │ ( ) points                                           │                            ▓▓▓▓▓▓▓▓▓▓        │
+│FIRE             TWR       7   13.0 DMG 21, Bu│ ( ) length                                           │                                              │
+│FORE             TWR       7   13.0 RANGE 6.32│ ( ) a-z                                              │                                              │
+│FINE             MOD       7   13.0 +5 Pierce │                                                      │                                              │
+│FARE             HRV       7   13.0 wood      │ [ ] Only words with a bonus                          │                                              │
+│STONE            TWR  ●⭒   5   12.5 HP 180, AR│                                                      │──────────────────────────────────────────────┘
+│MINE             HRV       6   12.0 ore+crysta│                                                      │ic Bonuses ───────────────────────────────────┐
+│SOUP             HRV ♥●⭑   6   12.0 ore, HARVE│  Close Esc                                           │ Pts Rating Bonus Status     Stats            │
+│BURN             MOD       6   12.0 +4 Burn Au└──────────────────────────────────────────────────────┘                                              │
+│DIRE             MOD       5   11.0 +30 Dmg                                 ││                                                                      │
+│HOT              MOD       6   10.5 +3.8 Burn Aura                          ││                                                                      │
+│NEW              MOD  ·    6   10.5 +.2 Atk Spd                             ││                                                                      │
+│OLD              MOD       4    8.5 x.9 Dmg, +1 Range                       ││                                                                      │
+│TIN              TWR       3    7.5 ARMOR 3                                 ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+│                                                                            ││                                                                      │
+└────────────────────────────────────────────────────────────────────────────┘└ Playable: 0  Unplayable: 0  Restricted: 0  Total: 0 ─────────────────┘
+ Build word Enter   Undo ^Z   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   All bonuses ^P   Options ^O   Help ^G   Quit ^Q

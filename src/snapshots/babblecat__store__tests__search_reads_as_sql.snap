@@ -1,0 +1,5 @@
+---
+source: src/store.rs
+expression: search_sql(&search)
+---
+len >= 4 AND p_ge2 >= 2 AND NOT cursed AND kind IN ('tower', 'mod') AND contains(resources, 'wood') AND contains(resources, 'ore') AND "pierce" > 0

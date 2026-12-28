@@ -1,0 +1,39 @@
+---
+source: src/tui/tests.rs
+expression: screen(&mut app)
+---
+┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
+│                   ┌ Help ──────────────────────────────────────────────────────────────────────────────────────────────────────┐                   │
+└───────────────────│Boxes                                                                                                       │───────────────────┘
+ Level: none        │Rack                empty searches every word                                                               │
+ Kind: all   Sort: r│Off by              letters a word may need beyond the rack, shown in yellow                                │
+ Loadout (0/5):     │Pattern             * any letters, ? one letter                                                             │
+ Used (0):          │Build word adds the selected word to Used and takes its letters off the rack.                               │
+┌ Words ────────────│Shift+Up/Down       scroll Details                                                                          │───────────────────┐
+│Word               │Loadout             up to 5 buildings brought into each level; starts as the game's last                    │   ██████████      │
+│DRILLABILITIES   TW│                                                                                                            │ ▓▓▓▓████▓▓████    │
+│BANANA           TW│Your save                                                                                                   │   ▓▓████▓▓▓▓████  │
+│RETINA           TW│♥ favorite   ● unlocked   · known   ⭑ mastered   ⭒ partially mastered                                       │   ▓▓████  ▓▓████  │
+│RETAIN           MO│                                                                                                            │   ▓▓████  ▓▓████  │
+│FARM             HR│Semantic Bonuses status                                                                                     │   ▓▓████  ████    │
+│AXE              TW│built      already built                                                                                    │   ██████████      │
+│FRY              MO│playable   the rack spells it and the level allows it                                                       │ ▓▓▓▓▓▓▓▓▓▓        │
+│FIRE             TW│unplayable the level allows it, the rack can't spell it; nearest misses first                               │                   │
+│FORE             TW│restricted the level's rules forbid it                                                                      │                   │
+│FINE             MO│                                                                                                            │                   │
+│FARE             HR│Numbers                                                                                                     │                   │
+│STONE            TW│Orange is better than the standard building, red is worse. Values are before talents.                       │───────────────────┘
+│MINE             HR│                                                                                                            │───────────────────┐
+│SOUP             HR│Condition box                                                                                               │  Stats            │
+│BURN             MO│Any SQL condition over the word table. Examples:                                                            │                   │
+│DIRE             MO│  doubled >= 2                      two different letters each used twice                                   │                   │
+│HOT              MO│  len >= 6 and consonants <= 2      long words with few consonants                                          │                   │
+│NEW              MO│  vowels = 0                        no A, E, I, O or U                                                      │                   │
+│OLD              MO│  pierce > 5 or splash is not null  by effect                                                               │                   │
+│TIN              TW│Spelling columns                                                                                            │                   │
+│                   │word, kind ('tower', 'harvester', 'mod'), len, points, rating (points + 1.5 x len), budget, vowels (AEIOU), │                   │
+│                   │consonants (not AEIOUY), distinct_vowels, distinct_letters, doubled (letters used 2+ times), max_repeat,    │                   │
+│                   │adjacent_double, cursed, palindrome, favorite, unlocked, known, mastery (from your save), l_a .. l_z (count │                   │
+│                   │of each letter), p_1 p_2 p_3 p_4 p_5 p_8 p_10 (letters worth exactly that), p_ge2 .. p_ge10 (letters worth  │                   │
+└───────────────────│  Close Esc                                                                                                 │0 ─────────────────┘
+ Build word Enter   └─ scroll for more ──────────────────────────────────────────────────────────────────────────────────────────┘ Help ^G   Quit ^Q
