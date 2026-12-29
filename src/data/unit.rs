@@ -175,6 +175,14 @@ pub(crate) struct Measure {
     pub(crate) delta: f32,
 }
 
+impl Measure {
+    /// The same stat at another distance from the standard.
+    fn moved(self, delta: f32) -> Measure {
+        Measure { value: self.value - self.delta + delta, delta }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Tower {
     pub(crate) health: Measure,
     pub(crate) armor: Measure,
@@ -192,6 +200,7 @@ impl Tower {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Harvester {
     pub(crate) health: Measure,
     pub(crate) armor: Measure,
@@ -212,6 +221,7 @@ impl Harvester {
 }
 
 /// What a word makes, with the stats only that kind of thing has.
+#[derive(Clone)]
 pub(crate) enum Body {
     Tower(Tower),
     Harvester(Harvester),
@@ -220,6 +230,7 @@ pub(crate) enum Body {
     Other,
 }
 
+#[derive(Clone)]
 pub(crate) struct Unit {
     /// Lowercase.
     pub(crate) word: String,
@@ -256,6 +267,44 @@ impl Unit {
             Body::Harvester(h) => Some(h.speed_bonus()),
             _ => None,
         }
+    }
+
+    /// The building as it is once mastered (the game's `WordMastery.Apply`):
+    /// what each stat has over the standard building grows by 40%, what it
+    /// lacks stays, and every special is worth 40% more. `None` for a modifier.
+    pub(crate) fn mastered(&self) -> Option<Unit> {
+        const BONUS: f32 = 1.4;
+        let up = |m: Measure| if m.delta > 0.0 { m.moved(m.delta * BONUS) } else { m };
+        // An interval is better shorter, and never under a twentieth of a second.
+        let floor = 0.05;
+        let down = |m: Measure| {
+            if m.delta < 0.0 { m.moved((m.delta * BONUS).max(floor - (m.value - m.delta))) } else { m }
+        };
+        let body = match &self.body {
+            Body::Tower(t) => {
+                // The standard tower shoots once a second.
+                let interval = down(Measure { value: t.attack_interval, delta: t.attack_interval - 1.0 });
+                Body::Tower(Tower {
+                    health: up(t.health),
+                    armor: up(t.armor),
+                    damage: up(t.damage),
+                    range: up(t.range),
+                    attack_interval: interval.value,
+                })
+            }
+            Body::Harvester(h) => Body::Harvester(Harvester {
+                health: up(h.health),
+                armor: up(h.armor),
+                amount: up(h.amount),
+                interval: down(h.interval),
+                range: up(h.range),
+                resources: h.resources.clone(),
+            }),
+            _ => return None,
+        };
+        let specials =
+            self.specials.iter().map(|s| Special { name: s.name.clone(), value: s.value * BONUS }).collect();
+        Some(Unit { body, specials, ..self.clone() })
     }
 
     /// The game's power rating of a word: letter points plus 1.5 per letter.

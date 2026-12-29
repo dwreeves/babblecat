@@ -361,7 +361,7 @@ impl App {
     }
 
     /// Everything Details says of a word.
-    fn word_lines(&mut self, id: UnitId) -> Vec<Line<'static>> {
+    pub(super) fn word_lines(&mut self, id: UnitId) -> Vec<Line<'static>> {
         // The goals that master the word, worked out the first time it is shown.
         let goals = {
             let (db, sem, mastery) = (&self.db, self.index.sem.as_deref(), &self.mastery);
@@ -394,6 +394,21 @@ impl App {
                 lines.push(Line::default());
                 lines.push(Line::from(label("MASTERY:")));
                 lines.extend(ticks);
+            }
+        }
+        // What mastery changes: the rows that differ without it, or would with it.
+        if let Some((other, with)) = self.db.other(id) {
+            let (now, then) = (u.card(), other.card());
+            let changed: Vec<Line> = now
+                .iter()
+                .zip(&then)
+                .filter(|(now, then)| now != then)
+                .map(|(_, l)| styled(l, true))
+                .collect();
+            if !changed.is_empty() {
+                lines.push(Line::default());
+                lines.push(Line::from(label(if with { "WITH MASTERY:" } else { "WITHOUT MASTERY:" })));
+                lines.extend(changed);
             }
         }
         if let Some(fits) = self.built.fits.get(&id) {

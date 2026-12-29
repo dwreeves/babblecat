@@ -13,11 +13,11 @@ expression: screen(&mut app)
 │Word                     Pts Rating Stats                                   ││SOUP (harvester)                                        ████████      │
 │FRY              MOD ♥·    9   13.5 +19 Dmg                                 ││HARVESTS: ore                                         ████▓▓▓▓████    │
 │FORE             TWR       7   13.0 RANGE 6.32, Pierce 6                    ││HP:       120                                       ▓▓██████▓▓▓▓      │
-│SOUP             HRV ♥●⭑   6   12.0 ore, HARVEST 1 (-1), Multi-Harvest 1.1  ││ARMOR:    0                                         ▓▓▓▓██████        │
+│SOUP             HRV ♥●⭑   6   12.0 ore, HARVEST 1 (-1), Multi-Harvest 1.54 ││ARMOR:    0                                         ▓▓▓▓██████        │
 │NEW              MOD  ·    6   10.5 +.2 Atk Spd                             ││HARVEST:  1 (-1)                                      ▓▓▓▓▓▓██████    │
 │                                                                            ││INTERVAL: 3.2s                                        ████▓▓▓▓████    │
 │                                                                            ││RANGE:    3                                         ▓▓▓▓████████      │
-│                                                                            ││SPECIAL:  Multi-Harvest 1.1                           ▓▓▓▓▓▓▓▓        │
+│                                                                            ││SPECIAL:  Multi-Harvest 1.54                          ▓▓▓▓▓▓▓▓        │
 │                                                                            ││♥ favorite  ● unlocked  ⭑ mastered                                    │
 │                                                                            ││                                                                      │
 │                                                                            ││n. A liquid meal, usually served hot.                                 │

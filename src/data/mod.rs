@@ -35,6 +35,9 @@ pub(crate) struct Db {
     /// What the player has done, as of this start.
     pub(crate) save: Save,
     pub(crate) paths: GamePaths,
+    /// The buildings the save says are mastered, as they are without that:
+    /// `units` holds them with it.
+    plain: HashMap<UnitId, Unit>,
 }
 
 impl Index<UnitId> for Db {
@@ -205,7 +208,40 @@ impl Db {
             units.push(unit);
         }
         let save = paths.save.as_deref().map(Save::load).unwrap_or_default();
-        Ok(Db { units, index, blacklisted, cursed, noun_mods, save, paths })
+        // A mastered building is the stronger one wherever it is shown or searched.
+        let mut plain = HashMap::new();
+        for (n, unit) in units.iter_mut().enumerate() {
+            let mastered = save.marks(&unit.word).mastery == crate::level::MASTERED;
+            if !mastered || cursed.contains(&unit.word) {
+                continue;
+            }
+            if let (Some(id), Some(better)) = (UnitId::from_index(n), unit.mastered()) {
+                plain.insert(id, std::mem::replace(unit, better));
+            }
+        }
+        Ok(Db { units, index, blacklisted, cursed, noun_mods, save, paths, plain })
+    }
+
+    /// The buildings the save says are mastered.
+    pub(crate) fn mastered(&self) -> impl Iterator<Item = UnitId> + '_ {
+        self.plain.keys().copied()
+    }
+
+    /// A word as the game files have it: a mastered building without its mastery.
+    pub(crate) fn plain(&self, id: UnitId) -> &Unit {
+        self.plain.get(&id).unwrap_or(&self[id])
+    }
+
+    /// A word's stats the other way about: a mastered building without its
+    /// mastery, and one that can still be mastered with it. `None` for a
+    /// word that can't be mastered. True if it is the mastered that is given.
+    pub(crate) fn other(&self, id: UnitId) -> Option<(Unit, bool)> {
+        if let Some(plain) = self.plain.get(&id) {
+            return Some((plain.clone(), false));
+        }
+        let unit = &self[id];
+        let can = unit.word.len() >= 3 && !self.cursed.contains(&unit.word);
+        unit.mastered().filter(|_| can).map(|unit| (unit, true))
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -302,6 +338,32 @@ mod tests {
         assert!((mine.speed_bonus() - 0.6).abs() < 1e-5);
         assert_eq!(mine.resources, ["ore", "crystal"]);
         assert!(matches!(db.get("fry").unwrap().1.body, Body::Action));
+    }
+
+    /// Mastery as the game applies it: 40% more of what beats the standard
+    /// building and of every special, nothing for what falls short.
+    #[test]
+    fn mastery() {
+        let db = fixture();
+        let close = |a: f32, b: f32| (a - b).abs() < 0.001;
+        let (stone, unit) = db.get("stone").unwrap();
+        let (Body::Tower(plain), Some((other, true))) = (&unit.body, db.other(stone)) else { panic!() };
+        let Body::Tower(better) = &other.body else { panic!() };
+        assert!(close(plain.health.value, 180.0) && close(better.health.value, 212.0));
+        assert!(close(better.armor.value, 5.2) && close(better.armor.delta, 4.2));
+        // Standard damage and a slower shot stay as they are.
+        assert!(close(better.damage.value, plain.damage.value));
+        assert!(close(better.attack_interval, 1.4));
+        let Body::Tower(fire) = &db.get("fire").unwrap().1.mastered().unwrap().body else { panic!() };
+        assert!(close(fire.damage.delta, 8.4));
+        // The save's mastered word is the stronger one, with the other kept.
+        let (soup, unit) = db.get("soup").unwrap();
+        assert!(close(unit.specials[0].value, 1.54) && close(db.plain(soup).specials[0].value, 1.1));
+        assert!(matches!(db.other(soup), Some((_, false))));
+        assert_eq!(db.mastered().collect::<Vec<_>>(), [soup]);
+        // No mastery for a modifier or a cursed word.
+        assert!(db.other(db.get("fry").unwrap().0).is_none());
+        assert!(db.other(db.get("dire").unwrap().0).is_none());
     }
 
     #[test]

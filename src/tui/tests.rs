@@ -1547,3 +1547,25 @@ fn the_same_word_twice() {
     press(&mut app, KeyCode::Enter);
     assert_eq!((app.built.used.len(), app.inputs.letters.to_string().as_str()), (3, ""));
 }
+
+/// Details shows a mastered word without its mastery, and one that could be
+/// mastered with it: only the rows that differ.
+#[test]
+fn mastery_in_details() {
+    let mut app = fixture_app();
+    let mut details = |word: &str| -> String {
+        let id = id_of(&app, word);
+        let lines: Vec<String> = app.word_lines(id).iter().map(ToString::to_string).collect();
+        lines.join("\n")
+    };
+    let shown = details("soup");
+    let after = shown.split("WITHOUT MASTERY:").nth(1).expect(&shown);
+    assert!(shown.contains("SPECIAL:  Multi-Harvest 1.54") && after.contains("Multi-Harvest 1.1"), "{shown}");
+    assert!(!after.contains("HP:"), "{shown}");
+    let shown = details("stone");
+    let after = shown.split("WITH MASTERY:").nth(1).expect(&shown);
+    assert!(shown.contains("HP:      180") && after.contains("212") && after.contains("5.2"), "{shown}");
+    assert!(!after.contains("DMG:"), "{shown}");
+    // Nothing for a word that can't be mastered.
+    assert!(!details("fry").contains("MASTERY:"));
+}

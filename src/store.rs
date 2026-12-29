@@ -429,6 +429,34 @@ const CACHED_TABLES: [&str; 2] = ["words", "effects"];
 /// The table of partner lists, which belongs to the run and is never cached.
 const CREATE_PARTNERS: &str = "CREATE TABLE partners (owner UINTEGER, id UINTEGER, fraction DOUBLE)";
 
+/// Gives the mastered buildings their mastered stats. Like the marks, this is
+/// the save's, so it is done on every start and never cached.
+fn add_mastery(conn: &Connection, db: &Db, stat_columns: &[String]) -> Result<()> {
+    let ids: Vec<UnitId> = db.mastered().collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = ids.iter().map(|id| id.raw().to_string()).collect();
+    let list = list.join(", ");
+    conn.execute_batch(&format!(
+        "DELETE FROM words WHERE id IN ({list}); DELETE FROM effects WHERE id IN ({list});"
+    ))?;
+    let mut words = conn.appender("words")?;
+    for &id in &ids {
+        words.append_row(appender_params_from_iter(word_row(db, id, &db[id], stat_columns)))?;
+    }
+    words.flush()?;
+    drop(words);
+    let mut effects = conn.appender("effects")?;
+    for &id in &ids {
+        for (seq, (stat, value)) in (0u32..).zip(effect_rows(&db[id])) {
+            effects.append_row(params![id.raw(), seq, stat, f64::from(value)])?;
+        }
+    }
+    effects.flush()?;
+    Ok(())
+}
+
 /// Adds what the player's save says about each word, as columns of `words`.
 /// This is done on every start, after the cache: the cache file holds only
 /// what comes from the game's own files, which change only when it updates.
@@ -501,14 +529,15 @@ fn build(db: &Db, stat_columns: &[String]) -> Result<Connection> {
     let conn = connect()?;
     create_tables(&conn, stat_columns)?;
     let mut words = conn.appender("words")?;
-    for (id, u) in db.iter() {
-        words.append_row(appender_params_from_iter(word_row(db, id, u, stat_columns)))?;
+    // Without mastery, which is the save's and not the game's: see `add_mastery`.
+    for (id, _) in db.iter() {
+        words.append_row(appender_params_from_iter(word_row(db, id, db.plain(id), stat_columns)))?;
     }
     words.flush()?;
     drop(words);
     let mut effects = conn.appender("effects")?;
-    for (id, u) in db.iter() {
-        for (seq, (stat, value)) in (0u32..).zip(effect_rows(u)) {
+    for (id, _) in db.iter() {
+        for (seq, (stat, value)) in (0u32..).zip(effect_rows(db.plain(id))) {
             effects.append_row(params![id.raw(), seq, stat, f64::from(value)])?;
         }
     }
@@ -724,6 +753,7 @@ impl Store {
             }
         };
         conn.execute_batch(CREATE_PARTNERS)?;
+        add_mastery(&conn, db, &stat_columns)?;
         add_marks(&conn, db)?;
         let columns = {
             let mut names = conn
@@ -892,6 +922,13 @@ mod tests {
     }
 
     /// The save's marks are columns like any other, whether or not the cache was used.
+    /// A mastered building is searched by its mastered stats.
+    #[test]
+    fn mastered_stats() {
+        assert_eq!(condition("multi_harvest > 1.5"), ["soup"]);
+        assert_eq!(condition("health > 200"), Vec::<String>::new());
+    }
+
     #[test]
     fn conditions_over_the_save() {
         assert_eq!(condition("favorite"), ["fry", "soup"]);
