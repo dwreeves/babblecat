@@ -1,7 +1,7 @@
-# Checks run by prek (https://prek.j178.dev) before a commit, and the tests before a push.
+# Checks run by prek (https://prek.j178.dev) before a commit.
 #   prek install
 #   prek run --all-files
-default_install_hook_types: [pre-commit, pre-push]
+default_install_hook_types: [pre-commit]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -38,4 +38,3 @@ repos:
         language: system
         types_or: [rust, toml]
         pass_filenames: false
-        stages: [pre-push]

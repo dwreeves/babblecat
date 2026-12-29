@@ -9,9 +9,13 @@ mod unit;
 
 pub(crate) use card::{Styled, Tone, stat_name};
 pub(crate) use color::ORANGE;
-pub(crate) use paths::{FileStamp, GamePaths, cache_dir, resolve};
+pub(crate) use paths::{FileStamp, GamePaths};
+#[cfg(feature = "native")]
+pub(crate) use paths::{cache_dir, resolve};
 pub(crate) use save::{LOADOUT_MAX, Marks, Save};
-pub(crate) use unit::{Body, Kind, LetterCounts, Rgb, Unit, UnitId, letter_value};
+pub(crate) use unit::{
+    Body, Delta, Harvester, Kind, LetterCounts, Measure, Op, Rgb, Special, Tower, Unit, UnitId, letter_value,
+};
 
 use anyhow::{Context, Result};
 use raw::{RawBalance, RawCatalog, RawDefinitions, RawUnit};
@@ -20,7 +24,6 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 use std::path::Path;
-use unit::{Harvester, Measure, Tower};
 
 /// Every playable word, with the word lists that change how the game treats some of them.
 pub(crate) struct Db {
@@ -57,13 +60,28 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 
 /// A word list file: one word a line, `#` for comments. Empty if the file is missing.
 fn read_words(path: &Path) -> HashSet<String> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
+    word_list(&std::fs::read_to_string(path).unwrap_or_default())
+}
+
+/// The words of a word list file's text.
+fn word_list(text: &str) -> HashSet<String> {
+    text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(str::to_lowercase)
         .collect()
+}
+
+/// The game's files as they are read, before the words are made of them.
+struct Parts {
+    catalog: RawCatalog,
+    definitions: Option<RawDefinitions>,
+    balance: RawBalance,
+    blacklist: HashSet<String>,
+    cursed: HashSet<String>,
+    noun_mods: HashSet<String>,
+    save: Save,
+    paths: GamePaths,
 }
 
 /// The standard tower and harvester, from the defaults of `units.json` and the
@@ -163,22 +181,30 @@ impl Db {
             let catalog = read_json::<RawCatalog>(&dir.join("units.json"));
             (catalog, definitions.join().ok().flatten())
         });
-        let catalog = catalog?;
-        let balance: RawBalance = read_json(&dir.join("balance.json")).unwrap_or_default();
+        let save = paths.save.as_deref().map_or_default(Save::load);
+        Db::build(Parts {
+            catalog: catalog?,
+            definitions,
+            balance: read_json(&dir.join("balance.json")).unwrap_or_default(),
+            blacklist: read_words(&dir.join("blacklist.txt")),
+            cursed: read_words(&dir.join("cursed_words.txt")),
+            noun_mods: read_words(&dir.join("noun_mods.txt")),
+            save,
+            paths,
+        })
+    }
+
+    fn build(parts: Parts) -> Result<Db> {
+        let Parts { catalog, definitions, balance, blacklist, cursed, noun_mods, save, paths } = parts;
         let standards = Standards::new(&catalog.defaults, &balance);
         let costs: HashMap<&str, f32> =
             balance.cost.iter().filter(|c| c.value > 0.0).map(|c| (c.stat.as_str(), c.value)).collect();
         let cost = |stat: &str| costs.get(stat).copied().unwrap_or(1.0);
 
-        let blacklist = read_words(&dir.join("blacklist.txt"));
-        let cursed = read_words(&dir.join("cursed_words.txt"));
-        let noun_mods = read_words(&dir.join("noun_mods.txt"));
         let mut definitions: HashMap<String, (String, String)> = definitions
-            .map(|d| d.defs.into_iter().map(|x| (x.w.to_lowercase(), (x.p, x.d))).collect())
-            .unwrap_or_default();
+            .map_or_default(|d| d.defs.into_iter().map(|x| (x.w.to_lowercase(), (x.p, x.d))).collect());
 
         let mut units = Vec::with_capacity(catalog.units.len());
-        let mut index = HashMap::with_capacity(catalog.units.len());
         let mut blacklisted = 0;
         for mut raw in catalog.units {
             if raw.word.is_empty() {
@@ -189,7 +215,7 @@ impl Db {
                 blacklisted += 1;
                 continue;
             }
-            let id = UnitId::from_index(units.len()).context("units.json holds too many words")?;
+            UnitId::from_index(units.len()).context("units.json holds too many words")?;
             let (pos, definition) = definitions.remove(&word).unwrap_or_default();
             let mut unit = Unit {
                 points: word.bytes().map(letter_value).sum(),
@@ -204,10 +230,26 @@ impl Db {
                 word,
             };
             unit.color = color::body_color(&unit, cursed.contains(&unit.word), cost);
-            index.insert(unit.word.clone(), id);
             units.push(unit);
         }
-        let save = paths.save.as_deref().map(Save::load).unwrap_or_default();
+        Ok(Db::assemble(units, blacklisted, cursed, noun_mods, save, paths))
+    }
+
+    /// The database of words already made: gives the mastered buildings of
+    /// `save` their mastery and keeps them as they were without it.
+    pub(crate) fn assemble(
+        mut units: Vec<Unit>,
+        blacklisted: usize,
+        cursed: HashSet<String>,
+        noun_mods: HashSet<String>,
+        save: Save,
+        paths: GamePaths,
+    ) -> Db {
+        let index = units
+            .iter()
+            .enumerate()
+            .filter_map(|(n, unit)| Some((unit.word.clone(), UnitId::from_index(n)?)))
+            .collect();
         // A mastered building is the stronger one wherever it is shown or searched.
         let mut plain = HashMap::new();
         for (n, unit) in units.iter_mut().enumerate() {
@@ -219,7 +261,7 @@ impl Db {
                 plain.insert(id, std::mem::replace(unit, better));
             }
         }
-        Ok(Db { units, index, blacklisted, cursed, noun_mods, save, paths, plain })
+        Db { units, index, blacklisted, cursed, noun_mods, save, paths, plain }
     }
 
     /// The buildings the save says are mastered.
@@ -275,6 +317,11 @@ impl Db {
         };
         let id = *self.index.get(word.as_ref())?;
         Some((id, &self[id]))
+    }
+
+    /// Whether a word is a mod that is sometimes a noun.
+    pub(crate) fn is_noun_mod(&self, word: &str) -> bool {
+        self.noun_mods.contains(word)
     }
 
     /// Why the game won't make a level from `word`, in its own words; `None` if it will.

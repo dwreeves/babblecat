@@ -212,10 +212,9 @@ impl WordTable<'_> {
                 Col::Pts => Cell::from(format!("{:>3}", u.points)),
                 Col::Rating => Cell::from(format!("{:>6.1}", u.rating())),
                 Col::Budget => Cell::from(format!("{:>6.1}", u.budget)),
-                Col::Share => Cell::from(format!(
-                    "{:>5}",
-                    self.partners.map(|d| pct(d.fraction(id))).unwrap_or_default()
-                )),
+                Col::Share => {
+                    Cell::from(format!("{:>5}", self.partners.map_or_default(|d| pct(d.fraction(id)))))
+                }
                 Col::Status => match status {
                     Some(Status::Built) => Cell::from("built").style(accent()),
                     Some(Status::Playable) => Cell::from("playable"),

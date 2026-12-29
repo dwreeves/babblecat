@@ -19,14 +19,41 @@
 //! expression over the columns of `words`, and the connection is locked down
 //! as well.
 
-use crate::data::{Body, Db, FileStamp, Unit, UnitId, letter_value};
+use crate::data::{Db, UnitId};
 use crate::filter::{Double, Edge, Filter, Rules, Search, Sort, Status, WordKind};
 use anyhow::{Context, Result, bail};
-use duckdb::types::Value;
-use duckdb::{Connection, appender_params_from_iter, params, params_from_iter};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ops::RangeInclusive;
-use std::path::Path;
+
+#[cfg(feature = "native")]
+mod native;
+pub(crate) mod site;
+#[cfg(feature = "native")]
+pub(crate) use native::write_file;
+
+/// What runs the SQL: `DuckDB` itself in a terminal, its WebAssembly build on a page.
+pub(crate) trait Engine {
+    /// Runs a search: `sql` selects a word's id and the count of all matches, and
+    /// has a `?` for each of `params`, which are text. Returns each row.
+    fn search(&self, sql: &str, params: &[String]) -> Result<Vec<(u32, i64)>>;
+
+    /// Adds rows (word id, fraction) to `partners` under `owner`.
+    fn add_partners(&self, owner: u32, rows: &[(u32, f64)]) -> Result<()>;
+
+    /// Empties `partners`.
+    fn clear_partners(&self) -> Result<()>;
+
+    /// The names of the columns of `words`.
+    fn columns(&self) -> Result<Vec<String>>;
+
+    /// A query's numbers, row after row. Every column must be a DOUBLE with nothing missing.
+    fn numbers(&self, sql: &str) -> Result<Vec<f64>>;
+
+    /// A query's first column, which must be text.
+    fn strings(&self, sql: &str) -> Result<Vec<String>>;
+
+    /// The one blob a query finds; empty if it finds none.
+    fn blob(&self, sql: &str) -> Result<Vec<u8>>;
+}
 
 /// Columns of `words` that describe the spelling, for use in a custom condition.
 pub(crate) const SPELLING_COLUMNS: &str = "word, kind ('tower', 'harvester', 'mod'), len, points, rating (points + 1.5 x len), budget, \
@@ -38,9 +65,10 @@ pub(crate) const SPELLING_COLUMNS: &str = "word, kind ('tower', 'harvester', 'mo
 /// The point values a letter can have.
 const LETTER_VALUES: [u32; 7] = [1, 2, 3, 4, 5, 8, 10];
 
-/// Base stat columns of `words`; mods store their change to damage, range and armor in the same columns.
-/// A building's `damage` and `harvest_amount` are its difference from the standard building, like its
-/// `attack_speed` and `harvest_speed` effect columns, so a condition on them finds buildings and mods alike.
+/// Base stat columns of `words`. A building's stat is its difference from the standard building, like its
+/// `attack_speed` and `harvest_speed` effect columns, and a mod stores its change to the stat in the same
+/// column, so `health > 0` finds what improves health, buildings and mods alike. The intervals stay as
+/// they are.
 const BASE_STATS: [&str; 9] = [
     "damage",
     "range",
@@ -54,7 +82,24 @@ const BASE_STATS: [&str; 9] = [
 ];
 
 /// Which stat columns hold a building's difference from the standard, for the help texts.
-pub(crate) const RELATIVE_STATS_NOTE: &str = "For a building, damage, attack_speed, harvest_amount and harvest_speed are relative to the standard one.";
+pub(crate) const RELATIVE_STATS_NOTE: &str =
+    "A building's stats are relative to the standard one (all but the intervals); a mod's are what it adds.";
+
+/// The stats the advanced search offers first: the ones every building has, where a tick asks for
+/// better than standard. The effects follow them.
+const IMPROVABLE: [&str; 8] = [
+    "damage",
+    "range",
+    "attack_speed",
+    "health",
+    "armor",
+    "harvest_amount",
+    "harvest_speed",
+    "harvest_range",
+];
+
+/// What a mod calls its change to health.
+const MOD_HEALTH: &str = "toughness";
 
 /// Most partner lists kept in the `partners` table before it is emptied.
 const MAX_PARTNER_LISTS: usize = 64;
@@ -355,36 +400,6 @@ pub(crate) fn search_sql(s: &Search) -> String {
     c.sql()
 }
 
-/// 0 consonant, 1 vowel, 2 Y (which passes both the vowel and consonant rules).
-fn edge_code(c: u8) -> i8 {
-    match c {
-        b'a' | b'e' | b'i' | b'o' | b'u' => 1,
-        b'y' => 2,
-        _ => 0,
-    }
-}
-
-/// Every stat a word can be filtered or sorted by with `--stat`, in display order.
-fn effect_rows(u: &Unit) -> Vec<(String, f32)> {
-    let mut rows: Vec<(String, f32)> = u.specials.iter().map(|s| (s.name.clone(), s.value)).collect();
-    rows.extend(u.deltas.iter().map(|d| (d.stat.clone(), d.value)));
-    match &u.body {
-        Body::Tower(t) => rows.extend([
-            ("damage".to_string(), t.damage.value),
-            ("range".to_string(), t.range.value),
-            ("health".to_string(), t.health.value),
-            ("armor".to_string(), t.armor.value),
-        ]),
-        Body::Harvester(h) => {
-            rows.extend(h.resources.iter().map(|r| (r.clone(), h.amount.value)));
-            rows.push(("harvest".to_string(), h.amount.value));
-            rows.push(("health".to_string(), h.health.value));
-        }
-        _ => {}
-    }
-    rows
-}
-
 /// The stats a building's own speed is filed under, whether or not any
 /// modifier changes them.
 const SPEED_STATS: [&str; 2] = ["attack_speed", "harvest_speed"];
@@ -402,93 +417,6 @@ fn effect_columns(db: &Db) -> Vec<String> {
     columns.into_iter().collect()
 }
 
-fn create_tables(conn: &Connection, stat_columns: &[String]) -> Result<()> {
-    let mut letters: Vec<String> = ('a'..='z').map(|l| format!("{} UTINYINT", letter_column(l))).collect();
-    letters.extend(LETTER_VALUES.iter().map(|v| format!("p_{v} UTINYINT")));
-    letters.extend((2..=10).map(|v| format!("p_ge{v} UTINYINT")));
-    let stats: String =
-        stat_columns.iter().filter_map(|c| column(c)).map(|c| format!(", {c} DOUBLE")).collect();
-    conn.execute_batch(&format!(
-        "CREATE TABLE words (
-             id UINTEGER, word VARCHAR, kind VARCHAR, len INTEGER, points INTEGER, rating DOUBLE, budget DOUBLE,
-             vowels INTEGER, consonants INTEGER, distinct_vowels INTEGER, distinct_letters INTEGER,
-             doubled INTEGER, max_repeat INTEGER, adjacent_double BOOLEAN, cursed BOOLEAN, palindrome BOOLEAN,
-             first_edge TINYINT, last_edge TINYINT, {},
-             damage DOUBLE, \"range\" DOUBLE, attack_interval DOUBLE, health DOUBLE, armor DOUBLE,
-             harvest_amount DOUBLE, harvest_interval DOUBLE, harvest_range DOUBLE, resources VARCHAR
-             {stats});
-         CREATE TABLE effects (id UINTEGER, seq UINTEGER, stat VARCHAR, value DOUBLE);",
-        letters.join(", "),
-    ))?;
-    Ok(())
-}
-
-/// The tables built from the game files, which the cache holds.
-const CACHED_TABLES: [&str; 2] = ["words", "effects"];
-
-/// The table of partner lists, which belongs to the run and is never cached.
-const CREATE_PARTNERS: &str = "CREATE TABLE partners (owner UINTEGER, id UINTEGER, fraction DOUBLE)";
-
-/// Gives the mastered buildings their mastered stats. Like the marks, this is
-/// the save's, so it is done on every start and never cached.
-fn add_mastery(conn: &Connection, db: &Db, stat_columns: &[String]) -> Result<()> {
-    let ids: Vec<UnitId> = db.mastered().collect();
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let list: Vec<String> = ids.iter().map(|id| id.raw().to_string()).collect();
-    let list = list.join(", ");
-    conn.execute_batch(&format!(
-        "DELETE FROM words WHERE id IN ({list}); DELETE FROM effects WHERE id IN ({list});"
-    ))?;
-    let mut words = conn.appender("words")?;
-    for &id in &ids {
-        words.append_row(appender_params_from_iter(word_row(db, id, &db[id], stat_columns)))?;
-    }
-    words.flush()?;
-    drop(words);
-    let mut effects = conn.appender("effects")?;
-    for &id in &ids {
-        for (seq, (stat, value)) in (0u32..).zip(effect_rows(&db[id])) {
-            effects.append_row(params![id.raw(), seq, stat, f64::from(value)])?;
-        }
-    }
-    effects.flush()?;
-    Ok(())
-}
-
-/// Adds what the player's save says about each word, as columns of `words`.
-/// This is done on every start, after the cache: the cache file holds only
-/// what comes from the game's own files, which change only when it updates.
-fn add_marks(conn: &Connection, db: &Db) -> Result<()> {
-    conn.execute_batch(
-        "ALTER TABLE words ADD COLUMN favorite BOOLEAN DEFAULT false;
-         ALTER TABLE words ADD COLUMN unlocked BOOLEAN DEFAULT false;
-         ALTER TABLE words ADD COLUMN known BOOLEAN DEFAULT false;
-         ALTER TABLE words ADD COLUMN mastery INTEGER DEFAULT 0;",
-    )?;
-    if db.save.is_empty() {
-        return Ok(());
-    }
-    conn.execute_batch(
-        "CREATE TABLE marks (id UINTEGER, favorite BOOLEAN, unlocked BOOLEAN, known BOOLEAN, mastery INTEGER)",
-    )?;
-    let mut rows = conn.appender("marks")?;
-    for (word, m) in db.save.marked() {
-        // The save can name words a later patch took out of the game.
-        let Some((id, _)) = db.get(word) else { continue };
-        rows.append_row(params![id.raw(), m.favorite, m.unlocked, m.known, i32::from(m.mastery)])?;
-    }
-    rows.flush()?;
-    drop(rows);
-    conn.execute_batch(
-        "UPDATE words SET favorite = m.favorite, unlocked = m.unlocked, known = m.known, mastery = m.mastery
-         FROM marks m WHERE words.id = m.id;
-         DROP TABLE marks;",
-    )?;
-    Ok(())
-}
-
 /// What the word table had to do with the cache this run.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum CacheUse {
@@ -500,197 +428,6 @@ pub(crate) enum CacheUse {
     Written,
     /// The tables were built, and the cache could not be written.
     Failed(String),
-}
-
-/// What a cache file must have been built from to be used: this program and
-/// these game files, each as its size and modification time.
-fn cache_key(db: &Db) -> String {
-    let stamp = |path: &Path| {
-        let FileStamp { len, modified } = FileStamp::of(path);
-        format!("{len}:{modified}")
-    };
-    let mut key = vec![std::env::current_exe().map_or_else(|_| "?".to_string(), |exe| stamp(&exe))];
-    let files = ["units.json", "balance.json", "blacklist.txt", "cursed_words.txt", "definitions.json"];
-    key.extend(files.map(|file| stamp(&db.paths.streaming.join(file))));
-    key.join("|")
-}
-
-/// A fresh in-memory database.
-fn connect() -> Result<Connection> {
-    let conn = Connection::open_in_memory()?;
-    // The table is small; with a thread per core DuckDB spends longer
-    // coordinating than scanning (measured: ~8 ms a search against ~2.6).
-    conn.execute_batch("SET threads = 4")?;
-    Ok(conn)
-}
-
-/// The tables built from the game files.
-fn build(db: &Db, stat_columns: &[String]) -> Result<Connection> {
-    let conn = connect()?;
-    create_tables(&conn, stat_columns)?;
-    let mut words = conn.appender("words")?;
-    // Without mastery, which is the save's and not the game's: see `add_mastery`.
-    for (id, _) in db.iter() {
-        words.append_row(appender_params_from_iter(word_row(db, id, db.plain(id), stat_columns)))?;
-    }
-    words.flush()?;
-    drop(words);
-    let mut effects = conn.appender("effects")?;
-    for (id, _) in db.iter() {
-        for (seq, (stat, value)) in (0u32..).zip(effect_rows(db.plain(id))) {
-            effects.append_row(params![id.raw(), seq, stat, f64::from(value)])?;
-        }
-    }
-    effects.flush()?;
-    drop(effects);
-    Ok(conn)
-}
-
-/// The tables copied into memory from the cache file. `None` if there is no
-/// file, it was built from something else, or it can't be read.
-fn load_cache(file: &Path, key: &str) -> Option<Connection> {
-    if !file.is_file() {
-        return None;
-    }
-    let conn = connect().ok()?;
-    conn.execute_batch(&format!("ATTACH {} AS cache (READ_ONLY)", literal(file.to_str()?))).ok()?;
-    let found: String = conn.query_row("SELECT key FROM cache.cache_key", [], |row| row.get(0)).ok()?;
-    if found != key {
-        return None;
-    }
-    for table in CACHED_TABLES {
-        conn.execute_batch(&format!("CREATE TABLE {table} AS SELECT * FROM cache.{table}")).ok()?;
-    }
-    conn.execute_batch("DETACH cache").ok()?;
-    Some(conn)
-}
-
-/// Writes the tables to the cache file: to a file of this process's own
-/// first, then renamed into place, so no run ever reads half a cache.
-fn write_cache(conn: &Connection, file: &Path, key: &str) -> Result<()> {
-    let dir = file.parent().context("the cache file has no folder")?;
-    std::fs::create_dir_all(dir)?;
-    let partial = dir.join(format!("words.{}.partial", std::process::id()));
-    // One left behind by an earlier run with this process id is not a database to add to.
-    std::fs::remove_file(&partial).ok();
-    let written = (|| -> Result<()> {
-        let path = partial.to_str().context("the cache folder's name is not text")?;
-        conn.execute_batch(&format!("ATTACH {} AS cache", literal(path)))?;
-        let copied = (|| -> Result<()> {
-            for table in CACHED_TABLES {
-                conn.execute_batch(&format!("CREATE TABLE cache.{table} AS SELECT * FROM {table}"))?;
-            }
-            conn.execute_batch(&format!("CREATE TABLE cache.cache_key AS SELECT {} AS key", literal(key)))?;
-            Ok(())
-        })();
-        conn.execute_batch("DETACH cache")?;
-        copied?;
-        std::fs::rename(&partial, file)?;
-        Ok(())
-    })();
-    if written.is_err() {
-        std::fs::remove_file(&partial).ok();
-    }
-    written
-}
-
-fn double(v: f32) -> Value {
-    Value::Double(f64::from(v))
-}
-
-/// A count as an INTEGER. Counts here are letters of a word, so they always fit.
-fn int(n: usize) -> Value {
-    Value::Int(i32::try_from(n).unwrap_or(i32::MAX))
-}
-
-/// A count as a UTINYINT.
-fn tiny(n: usize) -> Value {
-    Value::UTinyInt(u8::try_from(n).unwrap_or(u8::MAX))
-}
-
-/// A word's row of `words`, in column order.
-fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -> Vec<Value> {
-    let letters = u.word.as_bytes();
-    let counts = &u.counts;
-    let vowels: usize = VOWELS.iter().map(|&v| usize::from(counts.get(v))).sum();
-    let mut row = vec![
-        Value::UInt(id.raw()),
-        Value::Text(u.word.clone()),
-        Value::Text(u.kind().label().to_string()),
-        int(letters.len()),
-        Value::Int(i32::try_from(u.points).unwrap_or(i32::MAX)),
-        Value::Double(f64::from(u.rating())),
-        Value::Double(f64::from(u.budget)),
-        int(vowels),
-        int(counts.counts().map(usize::from).sum::<usize>() - vowels - usize::from(counts.get(b'y'))),
-        int(VOWELS.iter().filter(|&&v| counts.get(v) > 0).count()),
-        int(counts.counts().filter(|&n| n > 0).count()),
-        int(counts.counts().filter(|&n| n > 1).count()),
-        int(usize::from(counts.counts().max().unwrap_or(0))),
-        Value::Boolean(letters.windows(2).any(|pair| pair.first() == pair.last())),
-        Value::Boolean(db.cursed.contains(&u.word)),
-        Value::Boolean(letters.iter().eq(letters.iter().rev())),
-        Value::TinyInt(letters.first().map_or(0, |&c| edge_code(c))),
-        Value::TinyInt(letters.last().map_or(0, |&c| edge_code(c))),
-    ];
-    row.extend(counts.counts().map(Value::UTinyInt));
-    // Letters worth exactly, and at least, each point value.
-    let worth = |points: RangeInclusive<u32>| {
-        tiny(letters.iter().filter(|&&letter| points.contains(&letter_value(letter))).count())
-    };
-    row.extend(LETTER_VALUES.iter().map(|&v| worth(v..=v)));
-    row.extend((2..=10).map(|v| worth(v..=u32::MAX)));
-    let delta =
-        |name: &str| u.deltas.iter().find(|d| d.stat == name).map_or(Value::Null, |d| double(d.value));
-    // In the order of `BASE_STATS`.
-    match &u.body {
-        Body::Tower(t) => row.extend([
-            double(t.damage.delta),
-            double(t.range.value),
-            double(t.attack_interval),
-            double(t.health.value),
-            double(t.armor.value),
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-        ]),
-        Body::Harvester(h) => row.extend([
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            double(h.health.value),
-            Value::Null,
-            double(h.amount.delta),
-            double(h.interval.value),
-            double(h.range.value),
-            Value::Text(h.resources.join("+")),
-        ]),
-        _ => row.extend([
-            delta("damage"),
-            delta("range"),
-            Value::Null,
-            Value::Null,
-            delta("armor"),
-            delta("harvest_amount"),
-            Value::Null,
-            delta("harvest_range"),
-            Value::Null,
-        ]),
-    }
-    for col in stat_columns {
-        let v = match (&u.body, col.as_str()) {
-            (Body::Tower(_), "attack_speed") | (Body::Harvester(_), "harvest_speed") => u.speed_bonus(),
-            _ => u
-                .specials
-                .iter()
-                .find(|s| &s.name == col)
-                .map(|s| s.value)
-                .or_else(|| u.deltas.iter().find(|d| &d.stat == col).map(|d| d.value)),
-        };
-        row.push(v.map_or(Value::Null, double));
-    }
-    row
 }
 
 /// The result of a search.
@@ -723,11 +460,14 @@ impl PartnerKey {
 
 /// The in-memory database. See the module documentation for its tables.
 pub(crate) struct Store {
-    conn: Connection,
+    engine: Box<dyn Engine>,
     /// The partner lists in `partners` right now.
     partner_lists: HashSet<PartnerKey>,
     /// The effect columns of `words` (pierce, slow, `heal_aura`, ...), found in the data.
     pub(crate) stat_columns: Vec<String>,
+    /// The stats the advanced search has a tick box for, in order: a tick asks for more than none of
+    /// it, which for a building's own stats is more than the standard building has.
+    pub(crate) search_stats: Vec<String>,
     /// Every column of `words`, lowercase: the names a condition may use.
     columns: HashSet<String>,
     pub(crate) cache: CacheUse,
@@ -736,34 +476,28 @@ pub(crate) struct Store {
 }
 
 impl Store {
+    /// The store over the game as it is installed, through the cache.
+    #[cfg(feature = "native")]
     pub(crate) fn new(db: &Db) -> Result<Store> {
+        let (engine, cache) = native::open(db)?;
+        Ok(Store { cache, ..Store::over(db, Box::new(engine))? })
+    }
+
+    /// The store over a database that already holds the tables.
+    pub(crate) fn over(db: &Db, engine: Box<dyn Engine>) -> Result<Store> {
         let stat_columns = effect_columns(db);
-        let file = db.paths.cache.as_ref().map(|dir| dir.join("words.duckdb"));
-        let key = cache_key(db);
-        let (conn, cache) = match file.as_deref().and_then(|file| load_cache(file, &key)) {
-            Some(conn) => (conn, CacheUse::Loaded),
-            None => {
-                let conn = build(db, &stat_columns)?;
-                let cache = match file.as_deref().map(|file| write_cache(&conn, file, &key)) {
-                    None => CacheUse::Off,
-                    Some(Ok(())) => CacheUse::Written,
-                    Some(Err(e)) => CacheUse::Failed(format!("{e:#}")),
-                };
-                (conn, cache)
-            }
-        };
-        conn.execute_batch(CREATE_PARTNERS)?;
-        add_mastery(&conn, db, &stat_columns)?;
-        add_marks(&conn, db)?;
-        let columns = {
-            let mut names = conn
-                .prepare("SELECT column_name FROM information_schema.columns WHERE table_name = 'words'")?;
-            let found = names.query_map([], |row| row.get::<_, String>(0))?;
-            found.map(|name| name.map(|n| n.to_lowercase())).collect::<Result<HashSet<String>, _>>()?
-        };
-        // The condition box is typed SQL: keep it away from files and settings.
-        conn.execute_batch("SET enable_external_access = false; SET lock_configuration = true")?;
-        Ok(Store { conn, partner_lists: HashSet::new(), stat_columns, columns, cache, known_only: false })
+        let columns = engine.columns()?.into_iter().map(|name| name.to_lowercase()).collect();
+        let effects = stat_columns.iter().filter(|c| !IMPROVABLE.contains(&c.as_str()) && *c != MOD_HEALTH);
+        let search_stats = IMPROVABLE.iter().map(ToString::to_string).chain(effects.cloned()).collect();
+        Ok(Store {
+            engine,
+            partner_lists: HashSet::new(),
+            stat_columns,
+            search_stats,
+            columns,
+            cache: CacheUse::Off,
+            known_only: false,
+        })
     }
 
     /// Whether a word may be shown at all: always, unless only known words are.
@@ -786,14 +520,11 @@ impl Store {
             return Ok(());
         }
         if self.partner_lists.len() >= MAX_PARTNER_LISTS {
-            self.conn.execute_batch("DELETE FROM partners")?;
+            self.engine.clear_partners()?;
             self.partner_lists.clear();
         }
-        let mut rows = self.conn.appender("partners")?;
-        for (&id, &fraction) in partners {
-            rows.append_row(params![key.owner(), id.raw(), f64::from(fraction)])?;
-        }
-        rows.flush()?;
+        let rows: Vec<(u32, f64)> = partners.iter().map(|(id, f)| (id.raw(), f64::from(*f))).collect();
+        self.engine.add_partners(key.owner(), &rows)?;
         self.partner_lists.insert(key);
         Ok(())
     }
@@ -841,12 +572,10 @@ impl Store {
             conditions.sql(),
             order.join(", ")
         );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params_from_iter(params.iter()))?;
         let (mut total, mut ids) = (0i64, Vec::new());
-        while let Some(row) = rows.next()? {
-            ids.push(db.id(row.get(0)?).context("the store holds a word the database doesn't")?);
-            total = row.get(1)?;
+        for (id, count) in self.engine.search(&sql, &params)? {
+            ids.push(db.id(id).context("the store holds a word the database doesn't")?);
+            total = count;
         }
         Ok(Found { total: usize::try_from(total).unwrap_or(0), ids })
     }
@@ -854,6 +583,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use super::native::load_cache;
     use super::*;
     use crate::data::{Body, Kind, letter_value};
     use crate::filter::{Double, Edge, Resource, Rules, Search, WordKind, rack};
@@ -1017,8 +747,8 @@ mod tests {
         assert_eq!(condition("cursed"), ["dire"]);
     }
 
-    /// A building's damage, speed and harvest are how far it is from the
-    /// standard one, so one condition finds buildings and mods alike.
+    /// A building's stats are how far it is from the standard one, so one
+    /// condition finds buildings and mods alike.
     #[test]
     fn building_stats_are_relative() {
         assert_eq!(condition("damage > 1"), ["axe", "dire", "fire", "fry"]);
@@ -1027,8 +757,31 @@ mod tests {
         assert_eq!(condition("attack_speed < 0"), ["stone"]);
         assert_eq!(condition("harvest_amount > 0"), ["farm"]);
         assert_eq!(condition("harvest_speed > 0"), ["mine"]);
-        // Range, armor and health stay absolute.
-        assert_eq!(condition("armor >= 3 and kind = 'tower'"), ["drillabilities", "stone", "tin"]);
+        // So are range, health and armor; a mod's change to health is filed with them.
+        assert_eq!(condition("armor > 0 and kind = 'tower'"), ["drillabilities", "stone", "tin"]);
+        assert_eq!(condition("health > 0"), ["drillabilities", "retain", "stone"]);
+        assert_eq!(condition("range > 0"), ["fore", "old", "retina"]);
+        assert_eq!(condition("harvest_range > 0"), ["mine"]);
+        assert_eq!(condition("health < 0 or armor < 0"), Vec::<String>::new());
+    }
+
+    /// The advanced search offers the stats every building has before the effects, and a tick
+    /// finds what betters the standard building: buildings and mods alike.
+    #[test]
+    fn search_stats() {
+        let store = Store::new(&fixture()).unwrap();
+        assert_eq!(store.search_stats.get(..IMPROVABLE.len()), Some(IMPROVABLE.map(String::from).as_slice()));
+        assert!(store.search_stats.iter().any(|s| s == "pierce"));
+        assert!(!store.search_stats.iter().any(|s| s == MOD_HEALTH));
+        let stat = |name: &str| {
+            let search = Search { stats: vec![name.into()], ..Search::default() };
+            found(&Filter { search, ..Filter::default() }, Sort::Alpha)
+        };
+        assert_eq!(stat("health"), ["drillabilities", "retain", "stone"]);
+        assert_eq!(stat("attack_speed"), ["banana", "new"]);
+        let damage = stat("damage");
+        assert!(damage.contains(&"fire".to_string()) && damage.contains(&"fry".to_string()));
+        assert!(!damage.contains(&"banana".to_string()));
     }
 
     #[test]

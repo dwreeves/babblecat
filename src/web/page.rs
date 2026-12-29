@@ -1,0 +1,438 @@
+//! The program as it runs on the page.
+//!
+//! The data comes from the site's `data` folder, the searches go to `DuckDB`'s
+//! WebAssembly build through `web/duck.js`, and ratzilla draws the frames
+//! into the page. The keys and the mouse are the page's own events.
+
+use super::WORDS;
+use crate::semantic::Semantic;
+use crate::store::{Engine, Store, site};
+use crate::term::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crate::tui::Hosted;
+use anyhow::{Context, Result, anyhow};
+use ratzilla::DomBackend;
+use ratzilla::ratatui::Terminal;
+use ratzilla::ratatui::backend::{Backend, ClearType, WindowSize};
+use ratzilla::ratatui::buffer::{Buffer, Cell as ScreenCell};
+use ratzilla::ratatui::layout::{Position, Size};
+use ratzilla::ratatui::style::{Color, Modifier};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+/// `web/duck.js`, which the page loads before this.
+#[wasm_bindgen]
+extern "C" {
+    /// Fetches the site's file of that name, and opens the word table from it.
+    #[wasm_bindgen(js_namespace = babblecatDuck, catch)]
+    async fn open(name: &str) -> Result<JsValue, JsValue>;
+
+    /// The total, then the id of each row.
+    #[wasm_bindgen(js_namespace = babblecatDuck, catch)]
+    fn search(sql: &str, params: Vec<String>) -> Result<Vec<f64>, JsValue>;
+
+    #[wasm_bindgen(js_namespace = babblecatDuck, catch)]
+    fn exec(sql: &str) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(js_namespace = babblecatDuck, catch)]
+    fn columns() -> Result<Vec<String>, JsValue>;
+
+    #[wasm_bindgen(js_namespace = babblecatDuck, catch)]
+    fn numbers(sql: &str) -> Result<Vec<f64>, JsValue>;
+
+    #[wasm_bindgen(js_namespace = babblecatDuck, catch)]
+    fn strings(sql: &str) -> Result<Vec<String>, JsValue>;
+
+    #[wasm_bindgen(js_namespace = babblecatDuck, catch)]
+    fn blob(sql: &str) -> Result<Vec<u8>, JsValue>;
+
+    /// Lets the file go once everything has been read from it.
+    #[wasm_bindgen(js_namespace = babblecatDuck, catch)]
+    fn done() -> Result<(), JsValue>;
+}
+
+/// An error of the page's as one of ours.
+#[expect(clippy::needless_pass_by_value, reason = "what `map_err` hands over")]
+fn js(e: JsValue) -> anyhow::Error {
+    let text = e.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message())).or_else(|| e.as_string());
+    anyhow!(text.unwrap_or_else(|| format!("{e:?}")))
+}
+
+/// `DuckDB` as the page runs it.
+struct Duck;
+
+impl Engine for Duck {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "ids and counts, sent as numbers"
+    )]
+    fn search(&self, sql: &str, params: &[String]) -> Result<Vec<(u32, i64)>> {
+        let found = search(sql, params.to_vec()).map_err(js)?;
+        let total = found.first().copied().unwrap_or(0.0) as i64;
+        Ok(found.iter().skip(1).map(|id| (*id as u32, total)).collect())
+    }
+
+    fn add_partners(&self, owner: u32, rows: &[(u32, f64)]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        // Numbers only, so they can go in as they are.
+        let ids: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
+        let fractions: Vec<String> = rows.iter().map(|(_, fraction)| format!("{fraction:?}")).collect();
+        exec(&format!(
+            "INSERT INTO partners SELECT {owner}, unnest([{}]::UINTEGER[]), unnest([{}]::DOUBLE[])",
+            ids.join(","),
+            fractions.join(",")
+        ))
+        .map_err(js)
+    }
+
+    fn clear_partners(&self) -> Result<()> {
+        exec("DELETE FROM partners").map_err(js)
+    }
+
+    fn columns(&self) -> Result<Vec<String>> {
+        columns().map_err(js)
+    }
+
+    fn numbers(&self, sql: &str) -> Result<Vec<f64>> {
+        numbers(sql).map_err(js)
+    }
+
+    fn strings(&self, sql: &str) -> Result<Vec<String>> {
+        strings(sql).map_err(js)
+    }
+
+    fn blob(&self, sql: &str) -> Result<Vec<u8>> {
+        blob(sql).map_err(js)
+    }
+}
+
+fn window() -> Result<web_sys::Window> {
+    web_sys::window().context("no window")
+}
+
+/// Says how the loading is going, in the page's own words above the grid.
+fn status(text: &str) {
+    let found = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status"));
+    if let Some(element) = found {
+        element.set_text_content(Some(text));
+    }
+}
+
+/// Everything the browser is made of, loaded.
+async fn load() -> Result<Hosted> {
+    status("Loading the words...");
+    open(WORDS).await.map_err(js)?;
+    status("Reading the words...");
+    let db = site::read_db(&Duck)?;
+    status("Reading the semantic bonuses...");
+    let vectors = site::asset(&Duck, site::VECTORS)?;
+    let sem = if vectors.is_empty() {
+        Err(anyhow!("the site has no semantic data"))
+    } else {
+        let (bare, pairs) = (site::asset(&Duck, site::BARE)?, site::asset(&Duck, site::PAIRS)?);
+        Semantic::from_parts(&db, &vectors, &bare, &pairs)
+    };
+    let thresholds = site::asset(&Duck, site::THRESHOLDS)?;
+    done().map_err(js)?;
+    let store = Store::over(&db, Box::new(Duck))?;
+    Ok(Hosted::new(db, store, sem, &thresholds))
+}
+
+/// A key of the page's as the browser hears of keys; `None` for one that is not its to take.
+fn key_of(event: &web_sys::KeyboardEvent) -> Option<KeyEvent> {
+    let name = event.key();
+    let mut letters = name.chars();
+    let code = match (letters.next(), letters.next()) {
+        (Some(c), None) => KeyCode::Char(c),
+        _ => match name.as_str() {
+            "Backspace" => KeyCode::Backspace,
+            "Enter" => KeyCode::Enter,
+            "ArrowLeft" => KeyCode::Left,
+            "ArrowRight" => KeyCode::Right,
+            "ArrowUp" => KeyCode::Up,
+            "ArrowDown" => KeyCode::Down,
+            "Tab" if event.shift_key() => KeyCode::BackTab,
+            "Tab" => KeyCode::Tab,
+            "Delete" => KeyCode::Delete,
+            "Home" => KeyCode::Home,
+            "End" => KeyCode::End,
+            "PageUp" => KeyCode::PageUp,
+            "PageDown" => KeyCode::PageDown,
+            "Escape" => KeyCode::Esc,
+            "F1" => KeyCode::F(1),
+            _ => return None,
+        },
+    };
+    let mut modifiers = KeyModifiers::NONE;
+    for (held, modifier) in [
+        (event.ctrl_key(), KeyModifiers::CONTROL),
+        (event.alt_key(), KeyModifiers::ALT),
+        (event.shift_key(), KeyModifiers::SHIFT),
+        (event.meta_key(), KeyModifiers::SUPER),
+    ] {
+        if held {
+            modifiers = modifiers | modifier;
+        }
+    }
+    // Copy, paste, reload and the like stay the page's.
+    let letter = matches!(code, KeyCode::Char(_));
+    if letter && event.meta_key() || (event.ctrl_key() && matches!(code, KeyCode::Char('c' | 'v' | 'q'))) {
+        return None;
+    }
+    Some(KeyEvent::new(code, modifiers))
+}
+
+/// The cell of the grid under a point of the page.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a cell of the screen")]
+fn cell_at(x: f64, y: f64, size: (u16, u16)) -> Option<(u16, u16)> {
+    let grid = web_sys::window()?.document()?.get_element_by_id("grid")?;
+    let rect = grid.get_bounding_client_rect();
+    if size.0 == 0 || size.1 == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return None;
+    }
+    let column = (x - rect.left()) / (rect.width() / f64::from(size.0));
+    let row = (y - rect.top()) / (rect.height() / f64::from(size.1));
+    (column >= 0.0 && row >= 0.0 && column < f64::from(size.0) && row < f64::from(size.1))
+        .then_some((column as u16, row as u16))
+}
+
+/// Listens for an event of the page for as long as the page lives.
+fn listen<E: JsCast + 'static>(name: &str, passive: bool, mut heard: impl FnMut(E) + 'static) -> Result<()> {
+    let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        if let Ok(event) = event.dyn_into::<E>() {
+            heard(event);
+        }
+    });
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_passive(passive);
+    window()?
+        .add_event_listener_with_callback_and_add_event_listener_options(
+            name,
+            closure.as_ref().unchecked_ref(),
+            &options,
+        )
+        .map_err(js)?;
+    closure.forget();
+    Ok(())
+}
+
+/// The page's ink and paper, for the cells that leave the choice to the terminal.
+const INK: Color = Color::Rgb(226, 232, 240);
+const PAPER: Color = Color::Rgb(15, 23, 42);
+
+/// A terminal's named color as the page shows it: ratzilla's own are the dim
+/// ones of an old console, too dark to read on a dark page.
+fn shade(color: Color) -> Color {
+    match color {
+        Color::Black => Color::Rgb(30, 41, 59),
+        Color::Red => Color::Rgb(248, 113, 113),
+        Color::Green => Color::Rgb(74, 222, 128),
+        Color::Yellow => Color::Rgb(250, 204, 21),
+        Color::Blue => Color::Rgb(96, 165, 250),
+        Color::Magenta => Color::Rgb(232, 121, 249),
+        Color::Cyan => Color::Rgb(34, 211, 238),
+        Color::Gray => Color::Rgb(203, 213, 225),
+        Color::DarkGray => Color::Rgb(100, 116, 139),
+        Color::LightRed => Color::Rgb(252, 165, 165),
+        Color::LightGreen => Color::Rgb(134, 239, 172),
+        Color::LightYellow => Color::Rgb(253, 224, 71),
+        Color::LightBlue => Color::Rgb(147, 197, 253),
+        Color::LightMagenta => Color::Rgb(240, 171, 252),
+        Color::LightCyan => Color::Rgb(103, 232, 249),
+        Color::White => Color::Rgb(248, 250, 252),
+        other => other,
+    }
+}
+
+/// Gives every cell of a frame the colors the page should show: the named
+/// ones through `shade`, and a reversed cell its two colors already swapped,
+/// since ratzilla reverses a cell of no color to white on white.
+fn paint(buffer: &mut Buffer) {
+    for cell in &mut buffer.content {
+        let (fg, bg) = (shade(cell.fg), shade(cell.bg));
+        if cell.modifier.contains(Modifier::REVERSED) {
+            cell.modifier.remove(Modifier::REVERSED);
+            cell.fg = if bg == Color::Reset { PAPER } else { bg };
+            cell.bg = if fg == Color::Reset { INK } else { fg };
+        } else {
+            cell.fg = if fg == Color::Reset { INK } else { fg };
+            cell.bg = bg;
+        }
+    }
+}
+
+/// How many cells of the page's type fit the window, measured as ratzilla
+/// measures them to lay its grid out.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "cells that fit a window")]
+fn fitting() -> Option<Size> {
+    let window = web_sys::window()?;
+    let document = window.document()?;
+    let body = document.body()?;
+    let row = document.create_element("pre").ok()?;
+    row.set_attribute("style", "margin: 0; padding: 0; border: 0; line-height: normal;").ok()?;
+    let cell = document.create_element("span").ok()?;
+    cell.set_inner_html("\u{2588}");
+    cell.set_attribute("style", "display: inline-block; width: 1ch;").ok()?;
+    row.append_child(&cell).ok()?;
+    body.append_child(&row).ok()?;
+    let measured = cell.get_bounding_client_rect();
+    body.remove_child(&row).ok()?;
+    let room = body.get_bounding_client_rect();
+    (measured.width() > 0.0 && measured.height() > 0.0).then(|| {
+        Size::new((room.width() / measured.width()) as u16, (room.height() / measured.height()) as u16)
+    })
+}
+
+/// Ratzilla's grid, saying the size it really has. Its own `size` is a guess
+/// from the window alone (a cell of 10 by 20 pixels), so the browser would
+/// draw into one corner of the grid and take the mouse to be elsewhere.
+struct Grid {
+    inner: DomBackend,
+    size: Rc<Cell<Size>>,
+}
+
+impl Backend for Grid {
+    type Error = <DomBackend as Backend>::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> Result<(), Self::Error>
+    where
+        I: Iterator<Item = (u16, u16, &'a ScreenCell)>,
+    {
+        self.inner.draw(content)
+    }
+
+    fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+        self.inner.hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> Result<(), Self::Error> {
+        self.inner.show_cursor()
+    }
+
+    fn get_cursor_position(&mut self) -> Result<Position, Self::Error> {
+        self.inner.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> Result<(), Self::Error> {
+        self.inner.set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> Result<(), Self::Error> {
+        self.inner.clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> Result<(), Self::Error> {
+        self.inner.clear_region(clear_type)
+    }
+
+    fn size(&self) -> Result<Size, Self::Error> {
+        Ok(self.size.get())
+    }
+
+    fn window_size(&mut self) -> Result<WindowSize, Self::Error> {
+        self.inner.window_size()
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        self.inner.flush()
+    }
+}
+
+/// Calls `frame` before every repaint of the page, for as long as the page lives.
+fn every_frame(mut frame: impl FnMut() + 'static) {
+    type Again = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
+    let again: Again = Rc::new(RefCell::new(None));
+    let request = |closure: &Closure<dyn FnMut()>| {
+        if let Some(window) = web_sys::window() {
+            // A page that can't ask for a frame has stopped drawing; there is no one to tell.
+            drop(window.request_animation_frame(closure.as_ref().unchecked_ref()));
+        }
+    };
+    let next = Rc::clone(&again);
+    *again.borrow_mut() = Some(Closure::new(move || {
+        frame();
+        if let Some(closure) = next.borrow().as_ref() {
+            request(closure);
+        }
+    }));
+    if let Some(closure) = again.borrow().as_ref() {
+        request(closure);
+    }
+}
+
+async fn run() -> Result<()> {
+    let app = Rc::new(RefCell::new(load().await?));
+    status("");
+    let fits = Rc::new(Cell::new(fitting().context("the page's type could not be measured")?));
+    let inner = DomBackend::new().map_err(|e| anyhow!("{e}"))?;
+    let mut terminal = Terminal::new(Grid { inner, size: Rc::clone(&fits) }).map_err(|e| anyhow!("{e}"))?;
+    let resized = Rc::clone(&fits);
+    listen("resize", true, move |_: web_sys::Event| {
+        if let Some(size) = fitting() {
+            resized.set(size);
+        }
+    })?;
+    // The size of the last frame drawn: what the mouse is measured against.
+    let size = Rc::new(Cell::new((0u16, 0u16)));
+
+    let keys = Rc::clone(&app);
+    listen("keydown", false, move |event: web_sys::KeyboardEvent| {
+        let Some(key) = key_of(&event) else { return };
+        event.prevent_default();
+        keys.borrow_mut().key(key);
+        if let (Some(text), Some(window)) = (super::take_copied(), web_sys::window()) {
+            // If the page may not write to the clipboard there is nothing more to do.
+            drop(window.navigator().clipboard().write_text(&text));
+        }
+    })?;
+    for (name, kind) in
+        [("mousedown", MouseEventKind::Down(MouseButton::Left)), ("mousemove", MouseEventKind::Moved)]
+    {
+        let (mice, size) = (Rc::clone(&app), Rc::clone(&size));
+        listen(name, true, move |event: web_sys::MouseEvent| {
+            if event.button() != 0 {
+                return;
+            }
+            let at = cell_at(f64::from(event.client_x()), f64::from(event.client_y()), size.get());
+            if let Some((column, row)) = at {
+                mice.borrow_mut().mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+            }
+        })?;
+    }
+    let (wheels, wheel_size) = (Rc::clone(&app), Rc::clone(&size));
+    listen("wheel", false, move |event: web_sys::WheelEvent| {
+        let at = cell_at(f64::from(event.client_x()), f64::from(event.client_y()), wheel_size.get());
+        let Some((column, row)) = at else { return };
+        event.prevent_default();
+        let kind = if event.delta_y() < 0.0 { MouseEventKind::ScrollUp } else { MouseEventKind::ScrollDown };
+        wheels.borrow_mut().mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+    })?;
+
+    every_frame(move || {
+        let drawn = terminal.draw(|f| {
+            let area = f.area();
+            size.set((area.width, area.height));
+            app.borrow_mut().draw(f);
+            paint(f.buffer_mut());
+        });
+        if let Err(e) = drawn {
+            status(&format!("babblecat could not draw: {e}"));
+        }
+    });
+    Ok(())
+}
+
+/// Starts the browser on the page; a failure is said where the loading was.
+pub(crate) fn start() {
+    console_error_panic_hook::set_once();
+    wasm_bindgen_futures::spawn_local(async {
+        if let Err(e) = run().await {
+            status(&format!("babblecat could not start: {e:#}"));
+        }
+    });
+}

@@ -54,7 +54,7 @@ fn signed(v: f32) -> String {
 /// A stat as the game's cards name it.
 pub(crate) fn stat_name(key: &str) -> String {
     let name = match key {
-        "hp" | "toughness" => "HP",
+        "hp" | "toughness" | "health" => "HP",
         "armor" => "Armor",
         "damage" => "Dmg",
         "range" | "harvest_range" => "Range",

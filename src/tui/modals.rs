@@ -111,7 +111,7 @@ impl App {
     }
 
     pub(super) fn draw_search(&mut self, f: &mut Frame) {
-        let stat_rows = cells(self.store.stat_columns.len().div_ceil(STAT_COLUMNS));
+        let stat_rows = cells(self.store.search_stats.len().div_ceil(STAT_COLUMNS));
         let level = self.level.as_ref().filter(|l| l.rules != Rules::default()).map(|l| l.rules.summary());
         let top = if level.is_some() { 2 } else { 0 };
         let first = self.first_search_row();
@@ -146,7 +146,7 @@ impl App {
             }
         }
         if let Some(at) = page.row(stats_at - 1) {
-            f.render_widget(Paragraph::new(" Has stat").style(dim()), at);
+            f.render_widget(Paragraph::new(" Improves").style(dim()), at);
         }
         self.draw_stat_grid(f, page, stats_at);
         let width = usize::from(inner.width.saturating_sub(2));
@@ -223,13 +223,15 @@ impl App {
     /// The tick boxes of the stats a word can be required to have, from row `top` of the page.
     fn draw_stat_grid(&mut self, f: &mut Frame, page: Window, top: u16) {
         let width = page.area.width / cells(STAT_COLUMNS);
-        for (i, name) in self.store.stat_columns.iter().enumerate() {
+        for (i, name) in self.store.search_stats.iter().enumerate() {
             let Some(row) = page.row(top + cells(i / STAT_COLUMNS)) else {
                 continue;
             };
             let cell = Rect { x: row.x + cells(i % STAT_COLUMNS) * width, width, ..row };
             let on = self.search.stats.contains(name);
-            let text = format!(" [{}] {}", tick(on), stat_name(name));
+            // Two ranges share the grid, so the harvester's says whose it is.
+            let label = if name == "harvest_range" { "Hrv Range".into() } else { stat_name(name) };
+            let text = format!(" [{}] {label}", tick(on));
             let style = if on { changed() } else { Style::new() };
             let style = style.patch(cursor_style(SEARCH_ROWS + i == self.form.cursor));
             f.render_widget(Paragraph::new(text).style(style), cell);
@@ -373,11 +375,15 @@ impl App {
                 "Lock                under a split's word: only the splits with it; Build builds that word",
             ),
             Line::from("Shift+Up/Down       scroll Details"),
-            Line::from("Click a word        in Details, the bonuses or a split: opens it on its own"),
             Line::from(
-                "                    there, Left and Right go back and forward; a split's row opens the split",
+                "Click a word        in Details or the bonuses: opens it on its own; a split's row opens the split",
             ),
-            Line::from("\u{2197}                   after a table's name: opens the table larger"),
+            Line::from(
+                "                    there, Left and Right go back and forward through what it has shown",
+            ),
+            Line::from(
+                "\u{2197}                   after a table's name: opens the table larger; Enter opens the row",
+            ),
             Line::from(
                 "Shift+Left/Right    under Details: the word's semantic bonuses, or the rack splits that use it",
             ),

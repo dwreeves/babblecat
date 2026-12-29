@@ -2,10 +2,10 @@ use super::partners::{Fit, Status};
 use super::*;
 use crate::filter::{Double, Edge, Filter, Resource, Rules, Search, Sort, WordKind};
 use crate::store::{PartnerKey, search_sql};
+use crate::term::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::testing::{fixture, fixture_semantic, game};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::collections::{BTreeSet, HashMap};
 
 fn app_over(db: Db, sem: impl FnOnce(&Db) -> Result<Semantic>) -> App {
@@ -300,15 +300,12 @@ fn word_modal() {
         shown.contains(" NEW ") && shown.contains(" Rack splits ") && shown.contains("Playable:"),
         "{shown}"
     );
-    // A word in the modal turns the modal to it; no second one opens.
-    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column, row);
-    assert_eq!(open(&app), Some("soup"));
-    // And so does another word of a split.
-    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 5, row);
+    // A split in the modal turns the modal to it, and a word of the split to that word; no second one opens.
+    click(&mut app, "SOUP FRY NEW");
+    assert!(open(&app).is_none() && screen(&mut app).contains(" Rack split "));
+    click(&mut app, "FRY (mod)");
     assert_eq!(open(&app), Some("fry"));
-    // And so does a partner.
+    // A partner does the same.
     click(&mut app, "STONE");
     assert_eq!(open(&app), Some("stone"));
     assert!(screen(&mut app).contains("No splits."));
@@ -325,11 +322,11 @@ fn word_modal() {
     assert_eq!((app.popup, app.selected_id().map(|id| word_of(&app, id))), (None, Some("fore")));
     select(&mut app, "soup");
 
-    // The splits under Details: each word opens its own.
+    // The splits under Details: a row opens its split, on a word of it too.
     app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
     let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 9, row);
-    assert_eq!(open(&app), Some("new"));
+    assert!(open(&app).is_none() && screen(&mut app).contains(" Rack split "));
     press(&mut app, KeyCode::Esc);
 
     // Rack mode: the list selects, the words in Details open.
@@ -756,7 +753,7 @@ fn advanced_search_by_keyboard() {
         press(&mut app, KeyCode::Down);
     }
     press(&mut app, KeyCode::Char(' '));
-    assert_eq!(app.search.stats, app.store.stat_columns.iter().take(1).cloned().collect::<Vec<_>>());
+    assert_eq!(app.search.stats, app.store.search_stats.iter().take(1).cloned().collect::<Vec<_>>());
     press(&mut app, KeyCode::Left);
     press(&mut app, KeyCode::Up);
     assert_eq!(app.form.cursor, search::SEARCH_ROWS - 1);
@@ -971,19 +968,19 @@ fn short_windows_scroll_the_modals() {
     // The advanced search: the page follows the cursor, and the wheel moves it too.
     ctrl(&mut app, 'r');
     let top = screen_sized(&mut app, 100, 12);
-    assert!(top.contains("scroll for more") && top.contains("Reset") && !top.contains("Has stat"));
-    let first = search::FIELDS.len() + app.store.stat_columns.len();
+    assert!(top.contains("scroll for more") && top.contains("Reset") && !top.contains("Improves"));
+    let first = search::FIELDS.len() + app.store.search_stats.len();
     for _ in 0..first {
         press(&mut app, KeyCode::Down);
         let shown = screen_sized(&mut app, 100, 12);
         assert!(shown.contains("Reset"), "{shown}");
     }
     let end = screen_sized(&mut app, 100, 12);
-    assert!(end.contains("Has stat") && !end.contains("Min length"), "{end}");
+    assert!(end.contains("Improves") && !end.contains("Min length"), "{end}");
     for _ in 0..10 {
         wheel(&mut app, MouseEventKind::ScrollUp);
     }
-    assert_eq!(screen_sized(&mut app, 100, 12).replace("Has stat", ""), top.replace("Has stat", ""));
+    assert_eq!(screen_sized(&mut app, 100, 12).replace("Improves", ""), top.replace("Improves", ""));
     assert!(!screen(&mut app).contains("scroll for more"));
 }
 
@@ -1249,7 +1246,7 @@ fn rack_mode() {
     // A stat asked for is asked of the split: one of its words must have it, not each.
     let soup_only: Vec<String> = app
         .store
-        .stat_columns
+        .search_stats
         .iter()
         .filter(|name| {
             let filter = Filter {
@@ -1370,15 +1367,19 @@ fn modal_history_racks_and_tables() {
     assert_eq!(shown(&app), Some(fry));
     click(&mut app, "Back");
     assert_eq!(shown(&app), Some(soup));
-    // At the oldest there is nowhere back to go, and no button for it.
+    // At the oldest there is nowhere back to go: the button stays, and does nothing.
     press(&mut app, KeyCode::Left);
     let screen_now = screen(&mut app);
-    assert!(shown(&app) == Some(soup) && !screen_now.contains("Back") && screen_now.contains("Forward"));
+    assert!(shown(&app) == Some(soup) && screen_now.contains("Back") && screen_now.contains("Forward"));
+    click(&mut app, "Back");
+    assert_eq!((app.popup, shown(&app)), (Some(Popup::Word), Some(soup)));
     press(&mut app, KeyCode::Right);
     assert_eq!(shown(&app), Some(fry));
     // Something new takes the place of what was ahead.
     app.open_word(soup);
     press(&mut app, KeyCode::Right);
+    assert_eq!(shown(&app), Some(soup));
+    click(&mut app, "Forward");
     assert_eq!(shown(&app), Some(soup));
     press(&mut app, KeyCode::Left);
     press(&mut app, KeyCode::Left);
@@ -1392,10 +1393,12 @@ fn modal_history_racks_and_tables() {
     assert_eq!(modal.place(), (99, 100));
     press(&mut app, KeyCode::Esc);
 
-    // A row of splits, off its words, opens the split.
+    // A modal opened afresh remembers nothing of the last time.
     app.open_word(soup);
+    assert_eq!(app.word.as_ref().unwrap().place(), (0, 1));
+    // A row of splits opens the split, wherever on it the click lands: on a word too.
     let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 14, row);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 6, row);
     let rack = screen(&mut app);
     assert!(shown(&app).is_none() && app.popup == Some(Popup::Word));
     assert!(
@@ -1410,31 +1413,57 @@ fn modal_history_racks_and_tables() {
     press(&mut app, KeyCode::Left);
     assert_eq!(shown(&app), Some(soup));
 
-    // The arrow after a table's name opens it larger; closing returns to the word.
+    // The arrow after a table's name opens it larger, as one more place been.
+    let table = |app: &App| app.word.as_ref().and_then(word::WordModal::table);
     let arrows = find_all(&mut app, "\u{2197}");
     assert_eq!(arrows.len(), 2);
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[0].0, arrows[0].1);
-    let table = screen(&mut app);
-    assert!(app.popup == Some(Popup::Table) && table.contains(" SOUP - Semantic Bonuses "), "{table}");
-    assert!(table.contains("Rating") && table.contains("Playable:"), "{table}");
-    press(&mut app, KeyCode::Esc);
-    assert_eq!((app.popup, shown(&app)), (Some(Popup::Word), Some(soup)));
+    let larger = screen(&mut app);
+    assert!(app.popup == Some(Popup::Word) && larger.contains(" SOUP - Semantic Bonuses "), "{larger}");
+    assert!(larger.contains("Rating") && larger.contains("Playable:") && larger.contains("Back"), "{larger}");
+    // Its cursor moves with the arrows, and Enter opens the row under it.
+    assert_eq!(table(&app), Some((word::TableKind::Bonuses, soup, 0)));
+    press(&mut app, KeyCode::Down);
     screen(&mut app);
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[1].0, arrows[1].1);
-    let table = screen(&mut app);
-    assert!(table.contains(" SOUP - Rack splits ") && table.contains("Total: 1"), "{table}");
-    // A word in it opens that word.
-    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 9, row);
-    assert_eq!((app.popup, shown(&app)), (Some(Popup::Word), Some(new)));
+    let (_, _, cursor) = table(&app).unwrap();
+    assert_eq!(cursor, 1);
+    for _ in 0..50 {
+        press(&mut app, KeyCode::Down);
+    }
+    screen(&mut app);
+    let last = table(&app).unwrap().2;
+    assert!((1..50).contains(&last));
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Enter);
+    let first = shown(&app).unwrap();
+    assert!(app.unit(first).kind().is_mod());
+    // Back is the table, its cursor where it was; back again the word it came from.
+    press(&mut app, KeyCode::Left);
+    assert_eq!(table(&app), Some((word::TableKind::Bonuses, soup, 0)));
+    press(&mut app, KeyCode::Left);
+    assert_eq!(shown(&app), Some(soup));
     press(&mut app, KeyCode::Esc);
+    assert_eq!(app.popup, None);
 
-    // And from the box under Details.
+    // From the box under Details: the table, a row of it, and back to the table.
     select(&mut app, "soup");
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
     let arrows = find_all(&mut app, "\u{2197}");
     assert_eq!(arrows.len(), 1);
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[0].0, arrows[0].1);
-    assert!(app.popup == Some(Popup::Table) && screen(&mut app).contains(" SOUP - Semantic Bonuses "));
+    let larger = screen(&mut app);
+    assert!(larger.contains(" SOUP - Rack splits ") && larger.contains("Total: 1"), "{larger}");
+    assert_eq!(app.word.as_ref().unwrap().place(), (0, 1));
+    // A click on a word of the row opens the split, not the word.
+    let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 9, row);
+    assert!(shown(&app).is_none() && screen(&mut app).contains(" Rack split "));
+    click(&mut app, "Back");
+    assert_eq!(table(&app), Some((word::TableKind::Splits, soup, 0)));
+    assert_eq!(app.word.as_ref().unwrap().place(), (0, 2));
+    // Enter on the row does the same.
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains(" Rack split "));
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.popup, None);
 }

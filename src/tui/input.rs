@@ -6,13 +6,13 @@ use super::search::{FIELDS, Field, SEARCH_ROWS, STAT_COLUMNS};
 use super::{Action, App, Focus, Pane, Popup, SORTS};
 use crate::filter::Search;
 use crate::split::{SplitSearch, SplitSort};
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crate::term::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 use std::io;
 
 /// Puts `text` on the clipboard: `pbcopy` where there is one, else the
 /// terminal's own clipboard escape (OSC 52).
-#[cfg(not(test))]
+#[cfg(all(not(test), feature = "native"))]
 fn to_clipboard(text: &str) -> io::Result<()> {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
@@ -31,6 +31,14 @@ fn to_clipboard(text: &str) -> io::Result<()> {
     let mut out = io::stdout();
     write!(out, "\x1b]52;c;{}\x07", STANDARD.encode(text))?;
     out.flush()
+}
+
+/// On a page the clipboard is the page's to write: the text is left for it to take.
+#[cfg(all(not(test), not(feature = "native")))]
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the terminal's")]
+fn to_clipboard(text: &str) -> io::Result<()> {
+    crate::web::copy(text);
+    Ok(())
 }
 
 /// Tests leave the clipboard alone.
@@ -87,7 +95,7 @@ impl App {
             Action::Undo => self.undo_build(),
             Action::Open(p) => {
                 if p == Popup::Level {
-                    let word = self.level.as_ref().map(|l| l.word.clone()).unwrap_or_default();
+                    let word = self.level.as_ref().map_or_default(|l| l.word.clone());
                     self.level_modal.input.set(&word);
                     self.level_modal.offset = 0;
                 }
@@ -270,7 +278,6 @@ impl App {
             Popup::View => self.key_sort(key.code),
             Popup::Used | Popup::Loadout => self.key_used(key),
             Popup::Word => self.key_word(key.code),
-            Popup::Table => self.key_table(key.code),
         }
     }
 
@@ -397,7 +404,7 @@ impl App {
         if ctrl && code == KeyCode::Char('x') {
             return self.perform(Action::SearchReset);
         }
-        let total = SEARCH_ROWS + self.store.stat_columns.len();
+        let total = SEARCH_ROWS + self.store.search_stats.len();
         let at = self.form.cursor;
         // Past the fields the cursor is on the grid of stats.
         let stat = at.checked_sub(SEARCH_ROWS);
@@ -494,19 +501,22 @@ impl App {
             }
             Pane::BonusBox => self.bonus_box_offset = moved(self.bonus_box_offset, partners),
             Pane::Table => {
-                if let Some(table) = &mut self.table {
-                    table.offset = moved(table.offset, usize::MAX);
+                // The wheel moves the table's cursor. Clamped when drawn.
+                if let Some(cursor) = self.word.as_mut().and_then(super::word::WordModal::cursor) {
+                    *cursor = moved(*cursor, usize::MAX);
                 }
             }
             Pane::WordDetail | Pane::WordBonuses | Pane::WordSplits => {
                 if let Some(word) = &mut self.word {
                     // Clamped when drawn.
                     let offset = match pane {
-                        Pane::WordDetail => &mut word.detail,
-                        Pane::WordBonuses => &mut word.bonuses,
-                        _ => &mut word.splits_offset,
+                        Pane::WordDetail => word.detail(),
+                        Pane::WordBonuses => Some(&mut word.bonuses),
+                        _ => Some(&mut word.splits_offset),
                     };
-                    *offset = moved(*offset, usize::MAX);
+                    if let Some(offset) = offset {
+                        *offset = moved(*offset, usize::MAX);
+                    }
                 }
             }
             Pane::UsedModal if self.on_loadout() => {

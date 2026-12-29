@@ -1,7 +1,7 @@
 //! The one text box, shared by every place that takes typing: its text, its
 //! cursor and the editing keys.
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::term::{KeyCode, KeyEvent, KeyModifiers};
 use std::ops::Deref;
 
 /// What a key did to a text box.

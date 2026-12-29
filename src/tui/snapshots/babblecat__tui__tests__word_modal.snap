@@ -34,6 +34,6 @@ expression: shown
 │   │                                                                                                  │                                        ││   │
 │   │                                                                                                  │                                        ││   │
 │   │                                                                                                  └ Total: 1 ──────────────────────────────┘│   │
-│   │  Close Esc                                                                                                                                 │   │
+│   │  Back ←   Forward →   Close Esc                                                                                                            │   │
 └───└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘───┘
  Build word Enter   Undo ^Z   Rack mode ^S   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   Options ^O   Help ^G   Quit ^Q

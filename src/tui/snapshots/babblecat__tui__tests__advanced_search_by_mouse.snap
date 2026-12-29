@@ -4,14 +4,13 @@ expression: screen(&mut app)
 ---
 ┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
 │                                  ││         ││                      ││                                                                             │
-└──────────────────────────────────┘└─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────┘
- Level: none                   ┌ Advanced search ─────────────────────────────────────────────────────────────────────┐
- Kind: all   Sort: rating   Sea│ Kind                            [ ] tower  [ ] harvester  [ ] mod                    │  Matches: 0
- Loadout (0/5):                │ Harvests                        [✓] wood  [✓] ore  [ ] crystal                       │
- Used (0):                     │ Status                          [ ] known  [ ] unlocked  [ ] favorite                │
-┌ Words ───────────────────────│                                 [ ] mastered  [ ] partially mastered                 │──────────────────────────────┐
-│Word                     Pts R│ Min length                      <  4             >                                   │                              │
-│                              │ Max length                      <  any           >                                   │                              │
+└──────────────────────────────┌ Advanced search ─────────────────────────────────────────────────────────────────────┐──────────────────────────────┘
+ Level: none                   │ Kind                            [ ] tower  [ ] harvester  [ ] mod                    │
+ Kind: all   Sort: rating   Sea│ Harvests                        [✓] wood  [✓] ore  [ ] crystal                       │  Matches: 0
+ Loadout (0/5):                │ Status                          [ ] known  [ ] unlocked  [ ] favorite                │
+ Used (0):                     │                                 [ ] mastered  [ ] partially mastered                 │
+┌ Words ───────────────────────│ Min length                      <  4             >                                   │──────────────────────────────┐
+│Word                     Pts R│ Max length                      <  any           >                                   │                              │
 │                              │ Min letter points               <  0             >                                   │                              │
 │                              │ Valuable letters                <  0             >                                   │                              │
 │                              │   each worth at least           <  2             >                                   │                              │
@@ -22,13 +21,14 @@ expression: screen(&mut app)
 │                              │ Same first and last letter      (o) any  ( ) yes                                     │                              │
 │                              │ Palindrome                      (o) any  ( ) yes  ( ) no                             │                              │
 │                              │ Includes letter                 <  any           >                                   │                              │
-│                              │ Max consonants                  <  any           >                                   │──────────────────────────────┘
-│                              │ Max vowels                      <  any           >                                   │──────────────────────────────┐
-│                              │ Cursed                          (o) any  ( ) yes  ( ) no                             │                              │
+│                              │ Max consonants                  <  any           >                                   │                              │
+│                              │ Max vowels                      <  any           >                                   │──────────────────────────────┘
+│                              │ Cursed                          (o) any  ( ) yes  ( ) no                             │──────────────────────────────┐
 │                              │                                                                                      │                              │
-│                              │ Has stat                                                                             │                              │
-│                              │ [ ] Atk Spd          [ ] Burn Aura        [ ] Hrv Spd          [ ] Multi-Harvest     │                              │
-│                              │ [✓] Pierce           [ ] Splash                                                      │                              │
+│                              │ Improves                                                                             │                              │
+│                              │ [ ] Dmg              [ ] Range            [ ] Atk Spd          [ ] HP                │                              │
+│                              │ [ ] Armor            [ ] Harvest          [ ] Hrv Spd          [ ] Hrv Range         │                              │
+│                              │ [ ] Burn Aura        [ ] Multi-Harvest    [✓] Pierce           [ ] Splash            │                              │
 │                              │                                                                                      │                              │
 │                              │ len >= 4 AND doubled = 0 AND first_edge <> 1 AND contains(resources, 'wood') AND     │                              │
 │                              │ contains(resources, 'ore') AND "pierce" > 0                                          │                              │

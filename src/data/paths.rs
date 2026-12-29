@@ -1,5 +1,6 @@
 //! Finds the game's data files in a Steam install.
 
+#[cfg(feature = "native")]
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,15 @@ pub(crate) struct GamePaths {
     pub(crate) save: Option<PathBuf>,
 }
 
+impl GamePaths {
+    /// No files at all: the data was handed over whole, as on a page.
+    pub(crate) fn none() -> GamePaths {
+        GamePaths { streaming: PathBuf::new(), resources: PathBuf::new(), cache: None, save: None }
+    }
+}
+
 /// Where the game keeps the player's save on each platform.
+#[cfg(feature = "native")]
 pub(crate) fn save_dir() -> Option<PathBuf> {
     const GAME: &str = "EHG/TowersOfBabble";
     let home = dirs::home_dir()?;
@@ -29,6 +38,7 @@ pub(crate) fn save_dir() -> Option<PathBuf> {
 }
 
 /// The folder the caches are kept in, if this system has a place for one.
+#[cfg(feature = "native")]
 pub(crate) fn cache_dir() -> Option<PathBuf> {
     Some(dirs::cache_dir()?.join("babblecat"))
 }
@@ -54,6 +64,7 @@ impl FileStamp {
 }
 
 /// Where Steam puts the game on each platform.
+#[cfg(feature = "native")]
 fn default_dirs() -> Vec<PathBuf> {
     const GAME: &str = "steamapps/common/Towers of Babble";
     let mut dirs = Vec::new();
@@ -66,6 +77,7 @@ fn default_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(feature = "native")]
 fn find_streaming(dir: &Path) -> Option<PathBuf> {
     if dir.join("units.json").is_file() {
         return Some(dir.to_path_buf());
@@ -90,6 +102,7 @@ fn find_streaming(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Accepts the Steam install folder, the .app, the Data folder or `StreamingAssets` itself.
+#[cfg(feature = "native")]
 pub(crate) fn resolve(dir: Option<&Path>) -> Result<GamePaths> {
     let streaming = match dir {
         Some(d) => find_streaming(d).with_context(|| format!("no units.json found under {}", d.display()))?,
@@ -101,6 +114,6 @@ pub(crate) fn resolve(dir: Option<&Path>) -> Result<GamePaths> {
             ),
         },
     };
-    let resources = streaming.parent().map(|p| p.join("resources.assets")).unwrap_or_default();
+    let resources = streaming.parent().map_or_default(|p| p.join("resources.assets"));
     Ok(GamePaths { streaming, resources, cache: cache_dir(), save: save_dir() })
 }

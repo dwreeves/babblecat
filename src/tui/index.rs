@@ -1,9 +1,11 @@
 //! The semantic data and its reverse index, which is built in the background.
 
+#[cfg(any(test, feature = "native"))]
 use crate::data::Db;
 use crate::semantic::{Progress, Semantic, Thresholds};
 use anyhow::Result;
 use std::sync::{Arc, OnceLock};
+#[cfg(feature = "native")]
 use std::thread::JoinHandle;
 
 pub(super) struct SemanticIndex {
@@ -15,6 +17,7 @@ pub(super) struct SemanticIndex {
     progress: Arc<Progress>,
     /// What `progress` counts up to.
     work: usize,
+    #[cfg(feature = "native")]
     worker: Option<JoinHandle<()>>,
 }
 
@@ -30,11 +33,19 @@ impl SemanticIndex {
             error,
             thresholds: Arc::new(OnceLock::new()),
             progress: Arc::new(Progress::default()),
+            #[cfg(feature = "native")]
             worker: None,
         }
     }
 
+    /// Takes thresholds worked out beforehand, where there is no thread to build them on.
+    #[cfg(not(feature = "native"))]
+    pub(super) fn set(&self, thresholds: Thresholds) {
+        self.thresholds.get_or_init(|| thresholds);
+    }
+
     /// Starts building the thresholds on a background thread.
+    #[cfg(feature = "native")]
     pub(super) fn start(&mut self, db: Arc<Db>) {
         let Some(sem) = self.sem.clone() else { return };
         let (slot, progress) = (Arc::clone(&self.thresholds), Arc::clone(&self.progress));
@@ -72,6 +83,7 @@ impl SemanticIndex {
     }
 }
 
+#[cfg(feature = "native")]
 impl Drop for SemanticIndex {
     /// Stops the worker rather than leave it running after the browser has gone.
     fn drop(&mut self) {

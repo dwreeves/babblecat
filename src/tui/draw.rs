@@ -25,11 +25,18 @@ pub(super) struct Button<'a> {
     /// Shown after the label; empty if there is no key.
     key: &'a str,
     action: Action,
+    /// Dim, and deaf to clicks, when false.
+    on: bool,
 }
 
 impl<'a> Button<'a> {
     pub(super) const fn new(label: &'a str, key: &'a str, action: Action) -> Button<'a> {
-        Button { label, key, action }
+        Button { label, key, action, on: true }
+    }
+
+    /// The same button, dim and deaf to clicks unless `on`.
+    pub(super) const fn enabled(self, on: bool) -> Button<'a> {
+        Button { on, ..self }
     }
 }
 
@@ -45,10 +52,14 @@ impl App {
         // Fixed colors, so the buttons read the same on a light or dark terminal.
         let face = Style::new().fg(Color::Rgb(15, 23, 42)).bg(Color::Rgb(203, 213, 225));
         let (mut x, mut y) = (area.x, area.y);
-        for &Button { label, key, action } in buttons {
+        // A button that can't be used keeps its place, faded.
+        let off = Style::new().fg(Color::Rgb(100, 116, 139)).bg(Color::Rgb(51, 65, 85));
+        for &Button { label, key, action, on } in buttons {
+            let face = if on { face } else { off };
             let mut spans = vec![Span::styled(format!(" {label} "), face)];
             if !key.is_empty() {
-                spans.push(Span::styled(format!("{key} "), face.fg(Color::Rgb(71, 85, 105))));
+                let key_face = if on { face.fg(Color::Rgb(71, 85, 105)) } else { face };
+                spans.push(Span::styled(format!("{key} "), key_face));
             }
             let line = Line::from(spans);
             let w = cells(line.width());
@@ -61,7 +72,9 @@ impl App {
             }
             let rect = Rect::new(x, y, w.min(area.right().saturating_sub(x)), 1);
             f.render_widget(Paragraph::new(line), rect);
-            self.hits.add(rect, action);
+            if on {
+                self.hits.add(rect, action);
+            }
             x += w + 1;
         }
     }
@@ -138,7 +151,6 @@ impl App {
             Some(Popup::Options) => self.draw_options(f),
             Some(Popup::Used | Popup::Loadout) => self.draw_used(f),
             Some(Popup::Word) => self.draw_word_modal(f),
-            Some(Popup::Table) => self.draw_table_modal(f),
             Some(Popup::Help) => self.draw_help(f),
         }
         if self.confirm_quit {

@@ -229,6 +229,18 @@ pub(crate) struct Thresholds {
     pub(crate) cache_error: Option<io::Error>,
 }
 
+impl Thresholds {
+    /// The bars alone, as bytes: what the cache holds after its header.
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(8 * (self.main.len() + self.bare.len()));
+        for bar in self.main.iter().chain(&self.bare) {
+            bytes.extend_from_slice(&bar.quality.to_le_bytes());
+            bytes.extend_from_slice(&bar.action.to_le_bytes());
+        }
+        bytes
+    }
+}
+
 /// How far the building of `Thresholds` has got, and a way to call it off.
 #[derive(Default)]
 pub(crate) struct Progress {
@@ -295,6 +307,29 @@ impl Semantic {
         Semantic::from_assets(db, &assets, sources)
     }
 
+    /// The same from the three assets held in memory, as `export_assets` gives them.
+    #[cfg(any(test, not(feature = "native")))]
+    pub(crate) fn from_parts(db: &Db, main: &[u8], bare: &[u8], pairs: &[u8]) -> Result<Semantic> {
+        let assets = Assets {
+            main,
+            bare: Some(bare).filter(|bare| !bare.is_empty()),
+            pairs: Some(pairs).filter(|pairs| !pairs.is_empty()),
+        };
+        Semantic::from_assets(db, &assets, std::array::from_fn(|_| FileStamp::default()))
+    }
+
+    /// The three assets as `resources.assets` packs them: the vectors, the
+    /// bare vectors and the pair list. The last two are empty if the game has none.
+    pub(crate) fn export_assets(db: &Db) -> Result<[Vec<u8>; 3]> {
+        let path = &db.paths.resources;
+        let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let main = find_asset(&data, "semantic_vectors", Some(b"SSV"))
+            .context("semantic_vectors not found in resources.assets")?;
+        let bare = find_asset(&data, "semantic_vectors_bare", Some(b"SSV")).unwrap_or_default();
+        let pairs = find_asset(&data, "semantic_pairs", None).unwrap_or_default();
+        Ok([main.to_vec(), bare.to_vec(), pairs.to_vec()])
+    }
+
     fn from_assets(db: &Db, assets: &Assets, sources: [FileStamp; 3]) -> Result<Semantic> {
         let main = VectorSet::parse(assets.main, db).context("semantic_vectors is not in a known format")?;
         let bare = assets.bare.and_then(|raw| VectorSet::parse(raw, db));
@@ -323,8 +358,7 @@ impl Semantic {
             main.extend(word.bytes());
             main.extend(vector.iter().map(|v| v.cast_unsigned()));
         }
-        let assets = Assets { main: &main, bare: None, pairs: Some(pairs.as_bytes()) };
-        Semantic::from_assets(db, &assets, std::array::from_fn(|_| FileStamp::default())).unwrap()
+        Semantic::from_parts(db, &main, &[], pairs.as_bytes()).unwrap()
     }
 
     /// How near `word` (lowercase) is to other words; `None` if it has no vector.
@@ -442,12 +476,17 @@ impl Semantic {
     /// The cached thresholds, if there are any and they are for these game files.
     fn read_cache(&self, db: &Db) -> Option<Thresholds> {
         let bytes = std::fs::read(cache_path(db)?).ok()?;
-        let body = bytes.strip_prefix(self.cache_header().as_slice())?;
+        self.thresholds_from(bytes.strip_prefix(self.cache_header().as_slice())?)
+    }
+
+    /// The thresholds from their bytes, as `Thresholds::bytes` writes them;
+    /// `None` if they are for other vectors than these.
+    pub(crate) fn thresholds_from(&self, body: &[u8]) -> Option<Thresholds> {
         let (n_main, n_bare) = (self.main.words.len(), self.bare.as_ref().map_or(0, |b| b.words.len()));
         if body.len() != 8 * (n_main + n_bare) {
             return None;
         }
-        let mut values = body.chunks_exact(4).filter_map(|c| Some(i32::from_le_bytes(c.try_into().ok()?)));
+        let mut values = body.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c));
         let mut bars =
             std::iter::from_fn(|| Some(PerKind { quality: values.next()?, action: values.next()? }));
         let main: Vec<_> = bars.by_ref().take(n_main).collect();
@@ -459,10 +498,7 @@ impl Semantic {
         // With the cache off there is nothing to write, and nothing wrong with that.
         let Some(path) = cache_path(db) else { return Ok(()) };
         let mut bytes = self.cache_header();
-        for bar in t.main.iter().chain(&t.bare) {
-            bytes.extend_from_slice(&bar.quality.to_le_bytes());
-            bytes.extend_from_slice(&bar.action.to_le_bytes());
-        }
+        bytes.extend(t.bytes());
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }

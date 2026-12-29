@@ -14,7 +14,7 @@ expression: screen(&mut app)
 │DRILLABILITIES   TWR      17   38.0 HP 140, ARMOR 6                         ││HP:      140                                        ▓▓▓▓████▓▓████    │
 │BANANA           TWR       8   17.0 DMG 13 (-2), ATK SPD 3 (1.37/sec)       ││ARMOR:   6                                            ▓▓████▓▓▓▓████  │
 │RETINA           TWR       6   15.0 DMG 14 (-1┌ Sort ────────────────────────────────────────────────┐                              ▓▓████  ▓▓████  │
-│RETAIN           MOD       6   15.0 x1.2 Healt│ Sort by                                              │                              ▓▓████  ▓▓████  │
+│RETAIN           MOD       6   15.0 x1.2 HP   │ Sort by                                              │                              ▓▓████  ▓▓████  │
 │FARM             HRV       9   15.0 wood, HARV│ (o) rating                                           │                              ▓▓████  ████    │
 │AXE              TWR      10   14.5 DMG 19, Pi│ ( ) budget                                           │                              ██████████      │
 │FRY              MOD ♥·    9   13.5 +19 Dmg   │ ( ) points                                           │                            ▓▓▓▓▓▓▓▓▓▓        │

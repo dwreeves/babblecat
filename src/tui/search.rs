@@ -403,7 +403,7 @@ impl App {
     }
 
     pub(super) fn toggle_stat(&mut self, index: usize) {
-        let Some(name) = self.store.stat_columns.get(index) else { return };
+        let Some(name) = self.store.search_stats.get(index) else { return };
         let name = name.clone();
         match self.search.stats.iter().position(|stat| *stat == name) {
             Some(at) => {

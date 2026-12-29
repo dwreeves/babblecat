@@ -1,12 +1,12 @@
-//! The modals a click on a word leads to.
+//! The modal a click on a word leads to.
 //!
-//! One shows a word (its details, and beside them its semantic bonuses and
-//! the rack splits that use it) or a rack split. A click on a word or a
-//! split in it turns it to that one, and it remembers where it has been, to
-//! go back and forward. The other shows one of a word's tables on its own,
-//! larger.
+//! It shows a word (its details, and beside them its semantic bonuses and
+//! the rack splits that use it), a rack split, or one of a word's tables on
+//! its own, larger. A click in it turns it to what was clicked, and it
+//! remembers where it has been since it opened, to go back and forward.
 
 use super::draw::Button;
+use super::layout::scrolled;
 use super::partners::Partners;
 use super::split::Beside;
 use super::table::WordTable;
@@ -14,8 +14,8 @@ use super::theme::dim;
 use super::{Action, App, Pane, Popup};
 use crate::data::UnitId;
 use crate::split::Split;
+use crate::term::KeyCode;
 use ratatui::Frame;
-use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -29,6 +29,8 @@ const HISTORY: usize = 100;
 pub(super) enum Shown {
     Word(UnitId),
     Rack(Split),
+    /// One of a word's tables on its own.
+    Table(TableKind, UnitId),
 }
 
 /// The tables of splits a click can come from.
@@ -36,10 +38,8 @@ pub(super) enum Shown {
 pub(super) enum Rows {
     /// The box under Details.
     Side,
-    /// The word modal's own.
-    Word,
-    /// The table open on its own.
-    Table,
+    /// The modal's own.
+    Modal,
 }
 
 /// The tables that open on their own.
@@ -49,23 +49,45 @@ pub(super) enum TableKind {
     Splits,
 }
 
+/// Something the modal has shown, and where it was left.
+struct Entry {
+    item: Shown,
+    /// The first row shown of a word's or a split's details.
+    detail: usize,
+    /// The row a table's cursor is on.
+    cursor: usize,
+}
+
 pub(super) struct WordModal {
-    /// What it has shown, oldest first, and which of them it shows now.
-    history: Vec<Shown>,
+    /// What it has shown since it opened, oldest first, and which of them it shows now.
+    history: Vec<Entry>,
     at: usize,
     /// The partners of the word shown; `None` without semantic data, or for a split.
     partners: Option<Partners>,
     /// The rack splits that use the word shown.
     splits: Option<Beside>,
-    /// The first row shown of the details, of the bonuses and of the splits.
-    pub(super) detail: usize,
+    /// The first row shown of a word's bonuses and of its splits.
     pub(super) bonuses: usize,
     pub(super) splits_offset: usize,
+    /// The first row shown of a table on its own.
+    offset: usize,
 }
 
 impl WordModal {
+    fn new() -> WordModal {
+        WordModal {
+            history: Vec::new(),
+            at: 0,
+            partners: None,
+            splits: None,
+            bonuses: 0,
+            splits_offset: 0,
+            offset: 0,
+        }
+    }
+
     fn shown(&self) -> Option<&Shown> {
-        self.history.get(self.at)
+        self.history.get(self.at).map(|entry| &entry.item)
     }
 
     /// Puts something new after what is showing, in place of anything that
@@ -75,7 +97,7 @@ impl WordModal {
             return;
         }
         self.history.truncate(self.at + 1);
-        self.history.push(item);
+        self.history.push(Entry { item, detail: 0, cursor: 0 });
         // The oldest go once there are too many.
         let extra = self.history.len().saturating_sub(HISTORY);
         self.history.drain(..extra);
@@ -89,21 +111,32 @@ impl WordModal {
     }
 
     /// The word shown, if it is a word.
+    #[cfg(test)]
     pub(super) fn unit(&self) -> Option<UnitId> {
         match self.shown() {
             Some(Shown::Word(id)) => Some(*id),
             _ => None,
         }
     }
-}
 
-pub(super) struct TableModal {
-    kind: TableKind,
-    unit: UnitId,
-    partners: Option<Partners>,
-    splits: Option<Beside>,
-    /// The first row shown.
-    pub(super) offset: usize,
+    /// The table shown, if it is one.
+    #[cfg(test)]
+    pub(super) fn table(&self) -> Option<(TableKind, UnitId, usize)> {
+        match self.history.get(self.at) {
+            Some(Entry { item: Shown::Table(kind, unit), cursor, .. }) => Some((*kind, *unit, *cursor)),
+            _ => None,
+        }
+    }
+
+    /// The scroll of the details showing.
+    pub(super) fn detail(&mut self) -> Option<&mut usize> {
+        self.history.get_mut(self.at).map(|entry| &mut entry.detail)
+    }
+
+    /// The cursor of the table showing.
+    pub(super) fn cursor(&mut self) -> Option<&mut usize> {
+        self.history.get_mut(self.at).map(|entry| &mut entry.cursor)
+    }
 }
 
 impl App {
@@ -123,27 +156,26 @@ impl App {
     pub(super) fn open_rack(&mut self, rows: Rows, n: usize) {
         let from = match rows {
             Rows::Side => self.split.beside.as_ref(),
-            Rows::Word => self.word.as_ref().and_then(|word| word.splits.as_ref()),
-            Rows::Table => self.table.as_ref().and_then(|table| table.splits.as_ref()),
+            Rows::Modal => self.word.as_ref().and_then(|word| word.splits.as_ref()),
         };
         if let Some(split) = from.and_then(|beside| beside.rows.get(n)).cloned() {
             self.show(Shown::Rack(split));
         }
     }
 
+    /// The same for one of a word's tables on its own.
+    pub(super) fn open_table(&mut self, kind: TableKind, unit: UnitId) {
+        self.show(Shown::Table(kind, unit));
+    }
+
     /// Shows something new: it goes after what is showing, in place of
-    /// anything that was ahead of it.
+    /// anything that was ahead of it. A modal just opened remembers nothing
+    /// of the last time.
     fn show(&mut self, item: Shown) {
-        let empty = WordModal {
-            history: Vec::new(),
-            at: 0,
-            partners: None,
-            splits: None,
-            detail: 0,
-            bonuses: 0,
-            splits_offset: 0,
-        };
-        self.word.get_or_insert(empty).remember(item);
+        if self.popup != Some(Popup::Word) {
+            self.word = None;
+        }
+        self.word.get_or_insert_with(WordModal::new).remember(item);
         self.back = None;
         self.popup = Some(Popup::Word);
         self.load_shown();
@@ -159,100 +191,95 @@ impl App {
         }
     }
 
-    /// Works out what goes beside the word now shown, from its top.
+    /// Works out the tables of what is now shown.
     fn load_shown(&mut self) {
-        let unit = self.word.as_ref().and_then(WordModal::unit);
-        let partners = unit.and_then(|unit| self.partners_of(unit));
-        let splits = unit.map(|unit| self.splits_with(unit));
+        let (bonuses, splits) = match self.word.as_ref().and_then(WordModal::shown) {
+            Some(Shown::Word(unit)) => (Some(*unit), Some(*unit)),
+            Some(Shown::Table(TableKind::Bonuses, unit)) => (Some(*unit), None),
+            Some(Shown::Table(TableKind::Splits, unit)) => (None, Some(*unit)),
+            _ => (None, None),
+        };
+        let partners = bonuses.and_then(|unit| self.partners_of(unit));
+        let splits = splits.map(|unit| self.splits_with(unit));
         if let Some(word) = &mut self.word {
             (word.partners, word.splits) = (partners, splits);
-            (word.detail, word.bonuses, word.splits_offset) = (0, 0, 0);
+            (word.bonuses, word.splits_offset, word.offset) = (0, 0, 0);
         }
-    }
-
-    /// Opens one of a word's tables on its own. Closing it returns to the
-    /// word's modal, if it was opened from there.
-    pub(super) fn open_table(&mut self, kind: TableKind, unit: UnitId) {
-        let partners = if kind == TableKind::Bonuses { self.partners_of(unit) } else { None };
-        let splits = (kind == TableKind::Splits).then(|| self.splits_with(unit));
-        self.table = Some(TableModal { kind, unit, partners, splits, offset: 0 });
-        self.back = self.popup.filter(|popup| *popup == Popup::Word);
-        self.popup = Some(Popup::Table);
     }
 
     /// True while a list of bonuses that is open waits for the semantic
     /// index, and the index is ready.
     pub(super) fn word_modal_stale(&self) -> bool {
-        let waiting = |partners: &Option<Partners>| partners.as_ref().is_some_and(Partners::waiting);
-        let open = match self.popup {
-            Some(Popup::Word) => self.word.as_ref().is_some_and(|word| waiting(&word.partners)),
-            Some(Popup::Table) => self.table.as_ref().is_some_and(|table| waiting(&table.partners)),
-            _ => false,
-        };
-        open && self.index.thresholds().is_some()
+        let waiting = |word: &WordModal| word.partners.as_ref().is_some_and(Partners::waiting);
+        self.popup == Some(Popup::Word)
+            && self.word.as_ref().is_some_and(waiting)
+            && self.index.thresholds().is_some()
     }
 
     pub(super) fn update_word_modal(&mut self) {
         if !self.word_modal_stale() {
             return;
         }
-        if self.popup == Some(Popup::Table) {
-            let Some(unit) = self.table.as_ref().map(|table| table.unit) else { return };
-            let partners = self.partners_of(unit);
-            if let Some(table) = &mut self.table {
-                table.partners = partners;
-            }
-        } else {
-            let Some(unit) = self.word.as_ref().and_then(WordModal::unit) else { return };
-            let partners = self.partners_of(unit);
-            if let Some(word) = &mut self.word {
-                word.partners = partners;
-            }
+        let Some(unit) = self.word.as_ref().and_then(|word| word.partners.as_ref()).map(|p| p.unit) else {
+            return;
+        };
+        let partners = self.partners_of(unit);
+        if let Some(word) = &mut self.word {
+            word.partners = partners;
         }
     }
 
-    /// Left and right go back and forward; the other arrows scroll the
-    /// details; Enter closes, like Esc.
+    /// Left and right go back and forward. In a table the other arrows move
+    /// its cursor and Enter opens the row under it; elsewhere they scroll the
+    /// details and Enter closes, like Esc.
     pub(super) fn key_word(&mut self, code: KeyCode) {
-        let Some(word) = &mut self.word else { return };
-        // Clamped when drawn.
         match code {
-            KeyCode::Up => word.detail = word.detail.saturating_sub(1),
-            KeyCode::Down => word.detail = word.detail.saturating_add(1),
-            KeyCode::PageUp => word.detail = word.detail.saturating_sub(10),
-            KeyCode::PageDown => word.detail = word.detail.saturating_add(10),
-            KeyCode::Home => word.detail = 0,
-            KeyCode::Left => self.perform(Action::History(false)),
-            KeyCode::Right => self.perform(Action::History(true)),
-            KeyCode::Enter => self.perform(Action::Close),
+            KeyCode::Left => return self.perform(Action::History(false)),
+            KeyCode::Right => return self.perform(Action::History(true)),
             _ => {}
         }
-    }
-
-    /// The arrows scroll the table; Enter closes, like Esc.
-    pub(super) fn key_table(&mut self, code: KeyCode) {
-        let Some(table) = &mut self.table else { return };
+        let Some(word) = &mut self.word else { return };
+        let table = matches!(word.shown(), Some(Shown::Table(..)));
+        if table && code == KeyCode::Enter {
+            let cursor = word.cursor().map_or(0, |cursor| *cursor);
+            let partner = word.partners.as_ref().and_then(|p| p.data.as_ref()).map(|d| d.order.get(cursor));
+            return match partner {
+                Some(Some(&id)) => self.open_word(id),
+                Some(None) => {}
+                None => self.open_rack(Rows::Modal, cursor),
+            };
+        }
+        if code == KeyCode::Enter {
+            return self.perform(Action::Close);
+        }
         // Clamped when drawn.
+        let Some(at) = (if table { word.cursor() } else { word.detail() }) else { return };
         match code {
-            KeyCode::Up => table.offset = table.offset.saturating_sub(1),
-            KeyCode::Down => table.offset = table.offset.saturating_add(1),
-            KeyCode::PageUp => table.offset = table.offset.saturating_sub(10),
-            KeyCode::PageDown => table.offset = table.offset.saturating_add(10),
-            KeyCode::Home => table.offset = 0,
-            KeyCode::End => table.offset = usize::MAX,
-            KeyCode::Enter => self.perform(Action::Close),
+            KeyCode::Up => *at = at.saturating_sub(1),
+            KeyCode::Down => *at = at.saturating_add(1),
+            KeyCode::PageUp => *at = at.saturating_sub(10),
+            KeyCode::PageDown => *at = at.saturating_add(10),
+            KeyCode::Home => *at = 0,
+            KeyCode::End if table => *at = usize::MAX,
             _ => {}
         }
     }
 
     pub(super) fn draw_word_modal(&mut self, f: &mut Frame) {
-        let Some(word) = &self.word else { return };
+        let Some(word) = &mut self.word else { return };
         let Some(shown) = word.shown().cloned() else { return };
-        let (detail, at, len) = (word.detail, word.at, word.history.len());
+        let (at, len) = (word.at, word.history.len());
+        let detail = word.detail().map_or(0, |detail| *detail);
         let area = f.area();
         let title = match &shown {
             Shown::Word(unit) => format!(" {} ", self.unit(*unit).word.to_uppercase()),
             Shown::Rack(_) => " Rack split ".to_string(),
+            Shown::Table(TableKind::Bonuses, unit) => {
+                format!(" {} - Semantic Bonuses ", self.unit(*unit).word.to_uppercase())
+            }
+            Shown::Table(TableKind::Splits, unit) => {
+                format!(" {} - Rack splits ", self.unit(*unit).word.to_uppercase())
+            }
         };
         let inner = self.modal(f, title, area.width.saturating_sub(8), area.height.saturating_sub(4));
         let [body, buttons] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
@@ -277,23 +304,24 @@ impl App {
                 self.scrolls.add(body, Pane::WordDetail);
                 self.draw_split(f, padded(body), &split, detail)
             }
+            Shown::Table(kind, _) => {
+                self.draw_table(f, body, inner, kind);
+                (detail, false)
+            }
         };
-        if let Some(word) = &mut self.word {
-            word.detail = detail;
+        if let Some(at) = self.word.as_mut().and_then(WordModal::detail) {
+            *at = detail;
         }
         if more {
             let at = Rect::new(inner.x + 1, inner.bottom(), 17, 1).intersection(area);
             f.render_widget(Paragraph::new(" scroll for more "), at);
         }
-        // Back and forward only where there is somewhere to go.
-        let mut row = Vec::new();
-        if at > 0 {
-            row.push(Button::new("Back", "\u{2190}", Action::History(false)));
-        }
-        if at + 1 < len {
-            row.push(Button::new("Forward", "\u{2192}", Action::History(true)));
-        }
-        row.push(Button::new("Close", "Esc", Action::Close));
+        // Back and forward are always there, and dim with nowhere to go.
+        let row = [
+            Button::new("Back", "\u{2190}", Action::History(false)).enabled(at > 0),
+            Button::new("Forward", "\u{2192}", Action::History(true)).enabled(at + 1 < len),
+            Button::new("Close", "Esc", Action::Close),
+        ];
         self.buttons(f, Rect::new(buttons.x + 1, buttons.y, buttons.width.saturating_sub(1), 1), &row);
     }
 
@@ -311,7 +339,7 @@ impl App {
         let inner = block.inner(area);
         f.render_widget(block, area);
         let Some(word) = &self.word else { return 0 };
-        let (drawn, offset) = partner_table(self, f, inner, area, word.partners.as_ref(), word.bonuses);
+        let (drawn, offset) = partner_table(self, f, inner, area, word.partners.as_ref(), word.bonuses, None);
         for (id, row) in drawn {
             self.hits.add(row, Action::Word(id));
         }
@@ -324,86 +352,70 @@ impl App {
         let block = self.table_block(area, " Rack splits ", Action::Table(TableKind::Splits, unit));
         let inner = block.inner(area);
         f.render_widget(block, area);
-        let Some(found) = self.word.as_ref().and_then(|word| word.splits.as_ref()) else { return 0 };
-        let rows = found.rows.clone();
-        let counts = (found.total, found.cut);
         let offset = self.word.as_ref().map_or(0, |word| word.splits_offset);
-        self.draw_split_rows(f, inner, area, &rows, counts, offset, Rows::Word, Some(unit))
+        self.draw_split_rows(f, inner, area, offset, None).0
     }
 
-    /// Rows of splits in a box with its counts on the bottom edge. A row
-    /// opens the split and each word its own modal, but for the word `own`.
-    #[expect(clippy::too_many_arguments, reason = "one table drawn for two modals")]
+    /// The modal's splits in a box with their counts on the bottom edge; a
+    /// row opens its split. The page follows `cursor`, where there is one.
+    /// Returns the first row shown and the cursor, kept within the rows.
     fn draw_split_rows(
         &mut self,
         f: &mut Frame,
         inner: Rect,
         area: Rect,
-        rows: &[Split],
-        (total, cut): (usize, bool),
         offset: usize,
-        from: Rows,
-        own: Option<UnitId>,
-    ) -> usize {
+        cursor: Option<usize>,
+    ) -> (usize, usize) {
+        let found = self.word.as_ref().and_then(|word| word.splits.as_ref());
+        let (rows, total, cut) =
+            found.map_or((Vec::new(), 0, false), |found| (found.rows.clone(), found.total, found.cut));
         if rows.is_empty() {
             let message = if self.rack().is_none() { "Rack is empty." } else { "No splits." };
             f.render_widget(Paragraph::new(message).style(dim()), inner);
-            return 0;
+            return (0, 0);
         }
         let counts = format!(" Total: {total}{} ", if cut { "  Search cut short" } else { "" });
         let edge = Rect::new(area.x + 1, area.bottom().saturating_sub(1), area.width.saturating_sub(2), 1);
         f.render_widget(Paragraph::new(counts), edge.intersection(area));
         let page = usize::from(inner.height.saturating_sub(1)).max(1);
+        let cursor = cursor.map(|cursor| cursor.min(rows.len() - 1));
+        let offset = cursor.map_or(offset, |cursor| scrolled(offset, cursor, page));
         let offset = offset.min(rows.len().saturating_sub(page));
-        let visible: Vec<(usize, Split)> = rows.iter().cloned().enumerate().skip(offset).take(page).collect();
-        let drawn = self.split_table(f, inner, &visible, None);
-        for (n, row) in drawn.rows {
-            self.hits.add(row, Action::Rack(from, n));
+        let visible: Vec<(usize, Split)> = rows.into_iter().enumerate().skip(offset).take(page).collect();
+        for (n, row) in self.split_table(f, inner, &visible, cursor) {
+            self.hits.add(row, Action::Rack(Rows::Modal, n));
         }
-        for (id, at) in drawn.words {
-            if Some(id) != own {
-                self.hits.add(at, Action::Word(id));
-            }
-        }
-        offset
+        (offset, cursor.unwrap_or(0))
     }
 
-    pub(super) fn draw_table_modal(&mut self, f: &mut Frame) {
-        let Some((kind, unit, offset)) = self.table.as_ref().map(|t| (t.kind, t.unit, t.offset)) else {
-            return;
-        };
-        let area = f.area();
-        let name = match kind {
-            TableKind::Bonuses => "Semantic Bonuses",
-            TableKind::Splits => "Rack splits",
-        };
-        let title = format!(" {} - {name} ", self.unit(unit).word.to_uppercase());
-        let inner = self.modal(f, title, area.width.saturating_sub(8), area.height.saturating_sub(4));
-        let [list, buttons] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    /// One of a word's tables on its own, with a cursor on one of its rows.
+    fn draw_table(&mut self, f: &mut Frame, list: Rect, inner: Rect, kind: TableKind) {
         self.scrolls.add(list, Pane::Table);
         // The counts go on the frame's bottom edge.
         let frame = Rect { y: inner.y.saturating_sub(1), height: inner.height.saturating_add(2), ..inner };
-        let offset = match kind {
+        let Some(word) = &mut self.word else { return };
+        let (offset, cursor) = (word.offset, word.cursor().map_or(0, |cursor| *cursor));
+        let (offset, cursor) = match kind {
             TableKind::Bonuses => {
-                let Some(table) = &self.table else { return };
-                let (drawn, offset) = partner_table(self, f, list, frame, table.partners.as_ref(), offset);
+                let Some(word) = &self.word else { return };
+                let rows = word.partners.as_ref().and_then(|p| p.data.as_ref()).map_or(0, |d| d.order.len());
+                let cursor = cursor.min(rows.saturating_sub(1));
+                let (drawn, offset) =
+                    partner_table(self, f, list, frame, word.partners.as_ref(), offset, Some(cursor));
                 for (id, row) in drawn {
                     self.hits.add(row, Action::Word(id));
                 }
-                offset
+                (offset, cursor)
             }
-            TableKind::Splits => {
-                let found = self.table.as_ref().and_then(|table| table.splits.as_ref());
-                let (rows, counts) =
-                    found.map_or((Vec::new(), (0, false)), |f| (f.rows.clone(), (f.total, f.cut)));
-                self.draw_split_rows(f, list, frame, &rows, counts, offset, Rows::Table, None)
-            }
+            TableKind::Splits => self.draw_split_rows(f, list, frame, offset, Some(cursor)),
         };
-        if let Some(table) = &mut self.table {
-            table.offset = offset;
+        if let Some(word) = &mut self.word {
+            word.offset = offset;
+            if let Some(at) = word.cursor() {
+                *at = cursor;
+            }
         }
-        let close = Button::new("Close", "Esc", Action::Close);
-        self.buttons(f, Rect::new(buttons.x + 1, buttons.y, buttons.width.saturating_sub(1), 1), &[close]);
     }
 }
 
@@ -416,6 +428,7 @@ fn partner_table(
     area: Rect,
     partners: Option<&Partners>,
     offset: usize,
+    selected: Option<usize>,
 ) -> (Vec<(UnitId, Rect)>, usize) {
     let Some(d) = partners.and_then(|p| p.data.as_ref()) else {
         let message = match partners {
@@ -427,11 +440,14 @@ fn partner_table(
     };
     let edge = Rect::new(area.x + 1, area.bottom().saturating_sub(1), area.width.saturating_sub(2), 1);
     f.render_widget(Paragraph::new(d.counts()), edge.intersection(area));
-    let offset = offset.min(d.order.len().saturating_sub(WordTable::page(inner)));
+    let page = WordTable::page(inner);
+    // The page follows the cursor, where there is one.
+    let offset = selected.map_or(offset, |cursor| scrolled(offset, cursor, page));
+    let offset = offset.min(d.order.len().saturating_sub(page));
     let table = WordTable {
         ids: &d.order,
         offset,
-        selected: None,
+        selected,
         partners: Some(d),
         budget: app.show_budget,
         need: app.rack(),

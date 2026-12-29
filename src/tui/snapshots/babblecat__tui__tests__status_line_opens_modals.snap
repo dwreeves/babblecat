@@ -13,9 +13,9 @@ expression: screen(&mut app)
 │Word               │                    there each pattern asks for a word of its own, and Condition for one word               │   ██████████      │
 │DRILLABILITIES   TW│Lock                under a split's word: only the splits with it; Build builds that word                   │ ▓▓▓▓████▓▓████    │
 │BANANA           TW│Shift+Up/Down       scroll Details                                                                          │   ▓▓████▓▓▓▓████  │
-│RETINA           TW│Click a word        in Details, the bonuses or a split: opens it on its own                                 │   ▓▓████  ▓▓████  │
-│RETAIN           MO│                    there, Left and Right go back and forward; a split's row opens the split                │   ▓▓████  ▓▓████  │
-│FARM             HR│↗                   after a table's name: opens the table larger                                            │   ▓▓████  ████    │
+│RETINA           TW│Click a word        in Details or the bonuses: opens it on its own; a split's row opens the split           │   ▓▓████  ▓▓████  │
+│RETAIN           MO│                    there, Left and Right go back and forward through what it has shown                     │   ▓▓████  ▓▓████  │
+│FARM             HR│↗                   after a table's name: opens the table larger; Enter opens the row                       │   ▓▓████  ████    │
 │AXE              TW│Shift+Left/Right    under Details: the word's semantic bonuses, or the rack splits that use it              │   ██████████      │
 │FRY              MO│Loadout             up to 5 buildings brought into each level; starts as the game's last                    │ ▓▓▓▓▓▓▓▓▓▓        │
 │FIRE             TW│                                                                                                            │                   │

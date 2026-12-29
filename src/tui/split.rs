@@ -51,12 +51,6 @@ pub(super) struct Beside {
 /// How many splits the box under Details holds.
 const SIDE_ROWS: usize = 500;
 
-/// Where a table of splits put its rows, by index, and its words.
-pub(super) struct Drawn {
-    pub(super) rows: Vec<(usize, Rect)>,
-    pub(super) words: Vec<(UnitId, Rect)>,
-}
-
 /// A semantic bonus a split would bring.
 struct Bonus {
     modifier: UnitId,
@@ -259,7 +253,7 @@ impl App {
         let mut bonuses = Vec::new();
         for &word in words {
             let is_mod = self.db[word].kind().is_mod();
-            for fit in self.built.fits.get(&word).map(Vec::as_slice).unwrap_or_default() {
+            for fit in self.built.fits.get(&word).map_or_default(Vec::as_slice) {
                 let (modifier, building) = if is_mod { (word, fit.partner) } else { (fit.partner, word) };
                 bonuses.push(Bonus { modifier, building, fraction: fit.fraction });
             }
@@ -325,7 +319,7 @@ impl App {
         self.list.offset = scrolled(self.list.offset, self.list.selected, self.list.page);
         let visible: Vec<(usize, Split)> =
             self.split.rows.iter().cloned().enumerate().skip(self.list.offset).take(self.list.page).collect();
-        for (n, row) in self.split_table(f, inner, &visible, Some(self.list.selected)).rows {
+        for (n, row) in self.split_table(f, inner, &visible, Some(self.list.selected)) {
             self.hits.add(row, Action::SelectRow(n));
         }
     }
@@ -381,29 +375,25 @@ impl App {
             f.render_widget(Paragraph::new(message).style(dim()), inner);
             return;
         }
-        let rows = self.split.beside.as_ref().map(|beside| beside.rows.clone()).unwrap_or_default();
+        let rows = self.split.beside.as_ref().map_or_default(|beside| beside.rows.clone());
         let page = usize::from(inner.height.saturating_sub(1)).max(1);
         self.split.beside_offset = self.split.beside_offset.min(rows.len().saturating_sub(page));
         let visible: Vec<(usize, Split)> =
             rows.into_iter().enumerate().skip(self.split.beside_offset).take(page).collect();
-        // A row opens the split, each word its own modal.
-        let drawn = self.split_table(f, inner, &visible, None);
-        for (n, row) in drawn.rows {
+        // A row opens its split.
+        for (n, row) in self.split_table(f, inner, &visible, None) {
             self.hits.add(row, Action::Rack(Rows::Side, n));
-        }
-        for (id, at) in drawn.words {
-            self.hits.add(at, Action::Word(id));
         }
     }
 
-    /// Draws rows of splits and says where each row and each word went.
+    /// Draws rows of splits and says where each row went, by index.
     pub(super) fn split_table(
         &mut self,
         f: &mut Frame,
         inner: Rect,
         visible: &[(usize, Split)],
         selected: Option<usize>,
-    ) -> Drawn {
+    ) -> Vec<(usize, Rect)> {
         // The words are shown whole; the numbers go, last first, to make room.
         let width =
             |split: &Split| -> usize { split.words.iter().map(|&id| self.unit(id).word.len() + 1).sum() };
@@ -422,7 +412,7 @@ impl App {
         widths.extend(cols.iter().map(|col| Constraint::Length(col.width())));
 
         let mut rows = Vec::new();
-        let mut shown = Drawn { rows: Vec::new(), words: Vec::new() };
+        let mut shown = Vec::new();
         for ((n, split), y) in visible.iter().zip(inner.y + 1..) {
             let bonuses = self.split_bonuses(&split.words).len();
             let cursed = self.cursed_in(split);
@@ -450,14 +440,7 @@ impl App {
             let on = selected == Some(*n);
             let style = if on { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
             rows.push(Row::new(row).style(style));
-            shown.rows.push((*n, Rect::new(inner.x, y, inner.width, 1)));
-            // The words start after the star's column, a space between them.
-            let mut x = inner.x + 2;
-            for &id in &split.words {
-                let w = cells(self.unit(id).word.len());
-                shown.words.push((id, Rect::new(x, y, w, 1).intersection(inner)));
-                x = x.saturating_add(w + 1);
-            }
+            shown.push((*n, Rect::new(inner.x, y, inner.width, 1)));
         }
         f.render_widget(Table::new(rows, widths).header(Row::new(header).style(dim())), inner);
         shown

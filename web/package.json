@@ -1,0 +1,12 @@
+{
+  "name": "babblecat-web",
+  "private": true,
+  "description": "DuckDB's WebAssembly build and its glue, for `babblecat web`",
+  "scripts": {
+    "bundle": "esbuild duck.js --bundle --format=esm --minify --outfile=duck.bundle.js && cp node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm duckdb-eh.wasm"
+  },
+  "dependencies": {
+    "@duckdb/duckdb-wasm": "1.33.1-dev57.0",
+    "esbuild": "^0.25.0"
+  }
+}

@@ -48,10 +48,34 @@ fn words(list: &str) -> impl Iterator<Item = String> + '_ {
 impl Save {
     /// Reads the save folder. Whatever is missing or unreadable is left empty.
     pub(crate) fn load(dir: &Path) -> Save {
-        let raw: RawSave = std::fs::read(dir.join("save.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let json = std::fs::read(dir.join("save.json")).unwrap_or_default();
+        let known = std::fs::read_to_string(dir.join("known_words.txt")).unwrap_or_default();
+        Save::parse(&json, &known)
+    }
+
+    /// A save from what it says of each word, and the loadout.
+    pub(crate) fn from_marks(marks: impl IntoIterator<Item = (String, Marks)>, loadout: Vec<String>) -> Save {
+        let mut save = Save { loadout, ..Save::default() };
+        for (word, m) in marks {
+            if m.favorite {
+                save.favorites.insert(word.clone());
+            }
+            if m.unlocked {
+                save.unlocked.insert(word.clone());
+            }
+            if m.known {
+                save.known.insert(word.clone());
+            }
+            if m.mastery > 0 {
+                save.mastery.insert(word, m.mastery);
+            }
+        }
+        save
+    }
+
+    /// The same from the text of `save.json` and of `known_words.txt`.
+    pub(crate) fn parse(json: &[u8], known: &str) -> Save {
+        let raw: RawSave = serde_json::from_slice(json).unwrap_or_default();
         let value = |key: &str| {
             let at = raw.keys.iter().position(|k| k == key);
             at.and_then(|at| raw.values.get(at)).map_or("", String::as_str)
@@ -64,11 +88,10 @@ impl Save {
                 Some((word.to_string(), level.parse().ok()?))
             })
             .collect();
-        let known = std::fs::read_to_string(dir.join("known_words.txt")).unwrap_or_default();
         Save {
             favorites,
             unlocked: words(value("sns_unlocked_v1")).collect(),
-            known: words(&known).collect(),
+            known: words(known).collect(),
             mastery,
             loadout: words(value("sns_last_loadout_v1")).collect(),
         }

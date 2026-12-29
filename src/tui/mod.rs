@@ -23,7 +23,9 @@ mod table;
 mod theme;
 mod word;
 
-use crate::data::{Db, GamePaths, Kind, LOADOUT_MAX, LetterCounts, Unit, UnitId};
+#[cfg(feature = "native")]
+use crate::data::GamePaths;
+use crate::data::{Db, Kind, LOADOUT_MAX, LetterCounts, Unit, UnitId};
 use crate::filter::{self, Filter, Rules, Search, Sort};
 use crate::level::{Goal, Level, Mastery};
 use crate::semantic::Semantic;
@@ -33,11 +35,15 @@ use anyhow::Result;
 use field::TextField;
 use index::SemanticIndex;
 use partners::{Built, Partners};
+#[cfg(feature = "native")]
 use ratatui::DefaultTerminal;
+#[cfg(feature = "native")]
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
+#[cfg(feature = "native")]
 use ratatui::crossterm::execute;
 use ratatui::layout::{Position, Rect};
 use std::sync::Arc;
+#[cfg(feature = "native")]
 use std::time::Duration;
 
 /// The text boxes of the main screen.
@@ -60,8 +66,6 @@ enum Popup {
     Loadout,
     /// One word (its details, bonuses and rack splits) or one rack split.
     Word,
-    /// One of a word's tables on its own, larger.
-    Table,
     Help,
 }
 
@@ -258,8 +262,6 @@ struct App {
     back: Option<Popup>,
     /// The word whose modal is open, and what is known of it.
     word: Option<word::WordModal>,
-    /// The table open on its own.
-    table: Option<word::TableModal>,
     /// The levels mastery goals are picked from.
     mastery: Mastery,
     /// The mastery goals worked out so far; `None` for a word that has none.
@@ -317,7 +319,6 @@ impl App {
             loadout_modal: UsedModal { input: TextField::default(), cursor: 0 },
             back: None,
             word: None,
-            table: None,
             copied: None,
             undo: Vec::new(),
             help_offset: 0,
@@ -402,7 +403,7 @@ impl App {
     }
 
     fn level_rules(&self) -> Rules {
-        self.level.as_ref().map(|l| l.rules.clone()).unwrap_or_default()
+        self.level.as_ref().map_or_default(|l| l.rules.clone())
     }
 
     fn filter(&self) -> Filter {
@@ -502,6 +503,7 @@ impl App {
     }
 
     /// Draws and handles input until the player quits.
+    #[cfg(feature = "native")]
     fn event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while !self.quit {
             terminal.draw(|f| self.draw(f))?;
@@ -526,8 +528,10 @@ impl App {
 }
 
 /// Puts the terminal back as it was, however the browser ends.
+#[cfg(feature = "native")]
 struct TerminalGuard;
 
+#[cfg(feature = "native")]
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         // Nothing useful can be done if this fails: the terminal is being left anyway.
@@ -536,6 +540,7 @@ impl Drop for TerminalGuard {
     }
 }
 
+#[cfg(feature = "native")]
 pub(crate) fn run(paths: GamePaths, known_only: bool) -> Result<()> {
     let db = Arc::new(Db::load(paths)?);
     let mut store = Store::new(&db)?;
@@ -548,6 +553,39 @@ pub(crate) fn run(paths: GamePaths, known_only: bool) -> Result<()> {
     let _guard = TerminalGuard;
     execute!(std::io::stdout(), EnableMouseCapture)?;
     app.event_loop(&mut terminal)
+}
+
+/// The browser for a page to drive: the page draws it and hands it the keys and the mouse.
+#[cfg(not(feature = "native"))]
+pub(crate) struct Hosted(App);
+
+#[cfg(not(feature = "native"))]
+impl Hosted {
+    /// `thresholds` are the semantic index's, worked out beforehand: a page has no thread to build them on.
+    pub(crate) fn new(db: Db, store: Store, sem: Result<Semantic>, thresholds: &[u8]) -> Hosted {
+        let app = App::new(Arc::new(db), store, sem);
+        if let Some(thresholds) = app.index.sem.as_ref().and_then(|sem| sem.thresholds_from(thresholds)) {
+            app.index.set(thresholds);
+        }
+        Hosted(app)
+    }
+
+    pub(crate) fn draw(&mut self, f: &mut ratatui::Frame) {
+        // What waits for the keys to pause in a terminal is done before each frame here.
+        self.0.update_partners();
+        self.0.draw(f);
+    }
+
+    pub(crate) fn key(&mut self, key: crate::term::KeyEvent) {
+        self.0.on_key(key);
+        // There is nothing to quit to: the tab is closed instead.
+        (self.0.quit, self.0.confirm_quit) = (false, false);
+    }
+
+    pub(crate) fn mouse(&mut self, mouse: crate::term::MouseEvent) {
+        self.0.on_mouse(mouse);
+        self.0.quit = false;
+    }
 }
 
 #[cfg(test)]

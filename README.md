@@ -1,6 +1,8 @@
 # `babblecat`
 
-Towers of Babble assistant. Look up words, levels, semantic bonuses, etc. and has an anagram practice mode.
+Towers of Babble assistant. Look up words, levels, semantic bonuses, etc.
+
+[**Web version available here.**](https://dwreeves.github.io/babblecat/)
 
 `babblecat` as in **Babble Cat**alog.
 

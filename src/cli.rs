@@ -63,6 +63,20 @@ enum Command {
         #[command(subcommand)]
         action: CacheAction,
     },
+    /// Build the browser as a web page from your installed game, and serve it on this machine
+    Web {
+        /// Where to put the site; `web/dist` in the source if not given
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// Build the site and stop, without serving it (to publish the folder yourself)
+        #[arg(long)]
+        compile_only: bool,
+        /// Leave your save out of the site: no favorites, unlocks, known words, mastery or loadout
+        #[arg(long)]
+        no_personalization: bool,
+        #[arg(long, default_value_t = 8617)]
+        port: u16,
+    },
     /// Check the semantic bonus logic against the bonuses recorded in a save file
     #[command(hide = true)]
     Check { save: PathBuf },
@@ -144,6 +158,10 @@ pub(crate) fn run() -> Result<()> {
     let known_only = cli.known_only;
     match cli.command {
         None => tui::run(paths, known_only),
+        Some(Command::Web { out, compile_only, no_personalization, port }) => {
+            let options = crate::web::site::Options { out, compile_only, no_personalization, port };
+            crate::web::site::run(paths, &options)
+        }
         Some(command) => {
             let db = Db::load(paths)?;
             match command {
@@ -155,6 +173,8 @@ pub(crate) fn run() -> Result<()> {
                 Command::Level { word } => level(&db, &word),
                 Command::Info => info(&db),
                 Command::Check { save } => check(&db, &save),
+                // Handled above: it loads the game its own way.
+                Command::Web { .. } => Ok(()),
             }
         }
     }
@@ -181,7 +201,7 @@ fn words(db: &Db, a: &WordsArgs, known_only: bool) -> Result<()> {
     if let Some(problem) = a.level.as_deref().and_then(|w| db.level_problem(w)) {
         bail!("--level: {problem}");
     }
-    let base = a.level.as_deref().map(|w| Level::of(w).rules).unwrap_or_default();
+    let base = a.level.as_deref().map_or_default(|w| Level::of(w).rules);
     let filter = Filter {
         rack: a.letters.as_deref().and_then(filter::rack),
         kind: a.kind.kind(),

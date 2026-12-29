@@ -2,6 +2,7 @@
 //! These only describe a search; `store` turns them into SQL.
 
 use crate::data::LetterCounts;
+#[cfg(feature = "native")]
 use clap::ValueEnum;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,7 +83,8 @@ pub(crate) fn next_state(state: Option<bool>) -> Option<bool> {
 }
 
 /// The `--kind` choices of the command line.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "native", derive(ValueEnum))]
 pub(crate) enum KindFilter {
     #[default]
     All,
@@ -102,7 +104,8 @@ impl KindFilter {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "native", derive(ValueEnum))]
 pub(crate) enum Edge {
     #[default]
     Any,
@@ -135,7 +138,8 @@ impl Edge {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "native", derive(ValueEnum))]
 pub(crate) enum Double {
     #[default]
     Any,
@@ -395,7 +399,8 @@ pub(crate) struct Filter {
     pub(crate) taken_mod_lens: Vec<usize>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "native", derive(ValueEnum))]
 pub(crate) enum Sort {
     /// Rating (letter points + 1.5 x length), highest first
     #[default]

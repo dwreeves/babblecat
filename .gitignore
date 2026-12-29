@@ -1,3 +1,10 @@
+### babblecat web ###
+# What `babblecat web` fetches and builds.
+web/node_modules/
+web/dist/
+web/duck.bundle.js
+web/duckdb-eh.wasm
+
 # Created by https://www.toptal.com/developers/gitignore/api/macos,rust,intellij+all
 # Edit at https://www.toptal.com/developers/gitignore?templates=macos,rust,intellij+all
 
