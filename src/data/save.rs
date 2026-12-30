@@ -2,6 +2,7 @@
 //! mastery, read from the game's save folder. It changes with every session,
 //! so it is read afresh on every start and never cached.
 
+use super::talents::Talents;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -38,6 +39,8 @@ pub(crate) struct Save {
     mastery: HashMap<String, u8>,
     /// The buildings last brought into a level, in order.
     pub(crate) loadout: Vec<String>,
+    /// The talents picked, of the rows the player's rank has opened.
+    pub(crate) talents: Talents,
 }
 
 /// The words of a list, whichever of comma or line break separates them.
@@ -53,9 +56,13 @@ impl Save {
         Save::parse(&json, &known)
     }
 
-    /// A save from what it says of each word, and the loadout.
-    pub(crate) fn from_marks(marks: impl IntoIterator<Item = (String, Marks)>, loadout: Vec<String>) -> Save {
-        let mut save = Save { loadout, ..Save::default() };
+    /// A save from what it says of each word, the loadout and the talents.
+    pub(crate) fn from_marks(
+        marks: impl IntoIterator<Item = (String, Marks)>,
+        loadout: Vec<String>,
+        talents: Talents,
+    ) -> Save {
+        let mut save = Save { loadout, talents, ..Save::default() };
         for (word, m) in marks {
             if m.favorite {
                 save.favorites.insert(word.clone());
@@ -94,6 +101,11 @@ impl Save {
             known: words(known).collect(),
             mastery,
             loadout: words(value("sns_last_loadout_v1")).collect(),
+            // A save that doesn't say the rank is taken at its word on the picks.
+            talents: Talents::parse(
+                value("sns_talents_v3"),
+                value("sns_rank_v2").parse().unwrap_or(usize::MAX),
+            ),
         }
     }
 

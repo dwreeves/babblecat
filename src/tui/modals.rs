@@ -3,14 +3,15 @@
 use super::draw::Button;
 use super::glyph::{big_text, glyph_lines};
 use super::layout::{Window, cells, scrolled, wrap_around};
-use super::search::{FIELDS, Field, FieldView, Mark, Pick, SEARCH_ROWS, STAT_COLUMNS};
+use super::search::{self, FIELDS, Field, FieldView, Mark, Pick, SEARCH_ROWS, STAT_COLUMNS};
 use super::table::WordTable;
 use super::theme::{self, ORANGE, changed, dim, pane, styled, typing};
 use super::tiles::{DOWN_MOST, Fit, TILE_ROWS, Tiles, width_of};
-use super::{Action, App, OPTIONS, Pane, Popup, SORTS, Step, Typed};
+use super::{Action, App, Ask, Detail, OPTIONS, Pane, Popup, SORTS, Step, Typed};
 use crate::data::{Unit, stat_name};
 use crate::filter::{Rules, Tri};
 use crate::level::Level;
+use crate::level::Mod;
 use crate::split::SplitSort;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -56,6 +57,7 @@ impl App {
                 Button::new("Load", "Enter", Action::LevelLoad),
                 Button::new("Clear level", "^X", Action::LevelClear),
                 Button::new("Loadout", "^D", Action::Open(Popup::Loadout)),
+                Button::new("Talents", "^Y", Action::Talents),
                 CLOSE,
             ],
         );
@@ -69,6 +71,9 @@ impl App {
         let beside = beside.intersection(inner);
         f.render_widget(Paragraph::new(Line::from(spans)), beside);
         self.hits.add(beside, Action::Open(Popup::Loadout));
+        let under = Rect { y: beside.y + 1, ..beside }.intersection(inner);
+        f.render_widget(Paragraph::new(Line::from(self.talent_spans())), under);
+        self.hits.add(under, Action::Talents);
         if typed.is_empty() {
             return;
         }
@@ -107,21 +112,28 @@ impl App {
     }
 
     pub(super) fn draw_search(&mut self, f: &mut Frame) {
-        let stat_rows = cells(self.store.search_stats.len().div_ceil(STAT_COLUMNS));
+        let tab = self.form.tab;
+        self.keep_search_cursor();
+        let ((first, end), (grid, across)) = (self.search_rows(), self.search_grid());
+        let stat_rows = cells(grid.div_ceil(across));
+        // The rules of the level loaded are a word's business, not a level's.
         let level = self.level.as_ref().filter(|l| l.rules != Rules::default()).map(|l| l.rules.summary());
+        let level = level.filter(|_| tab == search::Tab::Unit);
         let top = if level.is_some() { 2 } else { 0 };
-        let first = self.first_search_row();
-        let fields = cells(SEARCH_ROWS - first);
+        let fields = cells(end - first);
         // The page: the fields, the stats and the search as text. The buttons stay put below it.
         let (stats_at, sql_at) = (top + fields + 2, top + fields + stat_rows + 3);
         let rows = sql_at + 3;
-        let inner = self.modal(f, " Advanced search ".into(), 88, rows + 3);
+        let inner = self.modal(f, " Advanced search ".into(), 88, rows + 4);
+        let tabs = [("Unit", search::Tab::Unit), ("Level", search::Tab::Level)];
+        self.tabs(f, inner, &tabs.map(|(name, of)| (name, of == tab, Action::SearchTab(of))));
+        let inner = Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner };
         let area = Rect { height: inner.height.saturating_sub(1), ..inner };
         // The page follows the cursor when it moves, and the wheel otherwise.
         let at = self.form.cursor;
         if self.form.shown != Some(at) {
             let row = match at.checked_sub(SEARCH_ROWS) {
-                Some(stat) => stats_at + cells(stat / STAT_COLUMNS),
+                Some(stat) => stats_at + cells(stat / across),
                 None => top + cells(at.saturating_sub(first)),
             };
             self.form.offset = scrolled(self.form.offset, usize::from(row), usize::from(area.height));
@@ -136,15 +148,20 @@ impl App {
             let line = Line::from(vec![Span::styled(" Level: ", dim()), Span::styled(rules, changed())]);
             f.render_widget(Paragraph::new(line), at);
         }
-        for ((row, &field), y) in FIELDS.iter().enumerate().skip(first).zip(top..) {
+        for ((row, &field), y) in FIELDS.iter().enumerate().take(end).skip(first).zip(top..) {
             if let Some(at) = page.row(y) {
                 self.draw_search_field(f, at, row, field);
             }
         }
         if let Some(at) = page.row(stats_at - 1) {
-            f.render_widget(Paragraph::new(" Improves").style(dim()), at);
+            let of = if tab == search::Tab::Unit { " Improves" } else { " Modifiers" };
+            f.render_widget(Paragraph::new(of).style(dim()), at);
         }
-        self.draw_stat_grid(f, page, stats_at);
+        if tab == search::Tab::Unit {
+            self.draw_stat_grid(f, page, stats_at);
+        } else {
+            self.draw_mod_grid(f, page, stats_at);
+        }
         let width = usize::from(inner.width.saturating_sub(2));
         let sql = wrap_around(vec![Line::from(self.search_text())], width, 0, width);
         for (line, y) in sql.into_iter().take(3).zip(sql_at..) {
@@ -235,6 +252,21 @@ impl App {
             let style = style.patch(theme::cursor(SEARCH_ROWS + i == self.form.cursor));
             f.render_widget(Paragraph::new(text).style(style), cell);
             self.hits.add(cell, Action::StatToggle(i));
+        }
+    }
+
+    /// The tick boxes of the modifiers a level can be asked to have, or not to, a line each.
+    fn draw_mod_grid(&mut self, f: &mut Frame, page: Window, top: u16) {
+        for (i, id) in Mod::all().into_iter().enumerate() {
+            let Some(row) = page.row(top + cells(i)) else { continue };
+            let (shown, style) = match self.search.level.mods.get(&id) {
+                Some(true) => ("\u{2713}", changed()),
+                Some(false) => ("\u{2717}", theme::error().add_modifier(Modifier::BOLD)),
+                None => (" ", Style::new()),
+            };
+            let style = style.patch(theme::cursor(SEARCH_ROWS + i == self.form.cursor));
+            f.render_widget(Paragraph::new(format!(" [{shown}] {}", id.label())).style(style), row);
+            self.hits.add(row, Action::StatToggle(i));
         }
     }
 
@@ -352,7 +384,7 @@ impl App {
             // The wheel over them scrolls them, not the words.
             self.scrolls.add(side, Pane::UsedDetail);
             if self.used_modal.detail.unit != Some(id) {
-                self.used_modal.detail = super::Detail { offset: 0, unit: Some(id) };
+                self.used_modal.detail = Detail { unit: Some(id), ..Detail::default() };
             }
             let (offset, more) = self.draw_word(f, within, id, self.used_modal.detail.offset);
             self.used_modal.detail.offset = offset;
@@ -365,17 +397,14 @@ impl App {
             let shown = tiles.render(self, f, page);
             shown.count(f, under);
             (self.used_modal.across, self.used_modal.down) = (shown.fit.across, shown.fit.down);
-            shown
-                .tiles
-                .into_iter()
-                .map(|(n, at, tile)| (n, at, if tile { Action::Tile(n) } else { Action::UsedRow(n) }))
-                .collect::<Vec<_>>()
+            shown.tiles
         } else {
             let list = Rect { y: list.y + 1, height: list.height.saturating_sub(1), ..list };
             let page = WordTable::page(list);
             let table = WordTable {
                 offset: cursor.saturating_sub(page.saturating_sub(1)),
                 selected: Some(cursor),
+                boost: self.boost(),
                 ..WordTable::new(&words)
             };
             table.render(&self.db, f, list).into_iter().map(|(n, at)| (n, at, Action::UsedRow(n))).collect()
@@ -394,7 +423,45 @@ impl App {
                 },
                 Button::new("Remove selected", "Del", Action::UsedRemove),
                 Button::new("Clear all", "^X", Action::UsedClear),
+                Button::new(if grid { "Table" } else { "Grid" }, "^B", Action::SwapView),
                 CLOSE,
+            ],
+        );
+    }
+
+    /// Tabs along a row: the one showing is the one not dimmed.
+    pub(super) fn tabs(&mut self, f: &mut Frame, row: Rect, tabs: &[(&str, bool, Action)]) {
+        let mut x = row.x + 1;
+        let mut spans = vec![Span::raw(" ")];
+        for &(name, on, action) in tabs {
+            spans.push(Span::styled(name.to_string(), if on { Style::new() } else { dim() }));
+            spans.push(Span::raw("   "));
+            let w = cells(name.len());
+            self.hits.add(Rect::new(x, row.y, w, 1).intersection(row), action);
+            x += w + 3;
+        }
+        f.render_widget(Paragraph::new(Line::from(spans)), Rect { height: 1, ..row }.intersection(row));
+    }
+
+    /// What a level asks before it loads: first of a loadout it won't let all
+    /// start, then of used words that are more than the loadout.
+    pub(super) fn draw_confirm_level(&mut self, f: &mut Frame) {
+        if matches!(self.confirm_level, Some((_, Ask::Loadout))) {
+            let inner = self.modal(f, " Loadout affected by mods ".into(), 46, 3);
+            let buttons = [
+                Button::new("Proceed", "Enter", Action::LevelProceed),
+                Button::new("Back", "Esc", Action::Close),
+            ];
+            return self.buttons(f, button_row(inner), &buttons);
+        }
+        let inner = self.modal(f, " Clear used words? ".into(), 46, 3);
+        self.buttons(
+            f,
+            button_row(inner),
+            &[
+                Button::new("Clear", "Enter", Action::LevelFresh),
+                Button::new("Keep", "K", Action::LevelKeep),
+                Button::new("Cancel", "Esc", Action::Close),
             ],
         );
     }

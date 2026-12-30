@@ -5,7 +5,16 @@
 
 use super::{App, SearchForm, Step};
 use crate::filter::{Choice, Double, Edge, Resource, Status, Tick, Tri, WordKind};
+use crate::level::{Faction, Mod, Tier};
 use crate::store::search_sql;
+
+/// The tabs of the form: what a word must be, and what the level it makes must be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Tab {
+    #[default]
+    Unit,
+    Level,
+}
 
 /// One field of the form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,6 +47,11 @@ pub(super) enum Field {
     MaxConsonants,
     MaxVowels,
     Cursed,
+    /// The Level tab's, like the three after it: the difficulties, in two rows of tick boxes.
+    LevelTier,
+    LevelTierMore,
+    LevelFaction,
+    LevelStarts,
 }
 
 /// How many fields, the first ones, are about a split and shown only in rack mode.
@@ -45,7 +59,7 @@ pub(super) const SPLIT_ROWS: usize = 6;
 
 /// The fields in the order the form shows them: what a split is, what a word is, what the
 /// save says of it, how it is spelled, and last whether it is cursed.
-pub(super) const FIELDS: [Field; 25] = [
+pub(super) const FIELDS: [Field; 29] = [
     Field::Perfect,
     Field::MinWords,
     Field::MaxWords,
@@ -71,7 +85,14 @@ pub(super) const FIELDS: [Field; 25] = [
     Field::MaxConsonants,
     Field::MaxVowels,
     Field::Cursed,
+    Field::LevelTier,
+    Field::LevelTierMore,
+    Field::LevelFaction,
+    Field::LevelStarts,
 ];
+
+/// How many fields, the last ones, are the Level tab's.
+pub(super) const LEVEL_ROWS: usize = 4;
 
 pub(super) const SEARCH_ROWS: usize = FIELDS.len();
 
@@ -90,7 +111,7 @@ impl Field {
             Field::Kind => "Kind",
             Field::Harvests => "Harvests",
             Field::Status => "Status",
-            Field::StatusMore => "",
+            Field::StatusMore | Field::LevelTierMore => "",
             Field::MinLen => "Min length",
             Field::MaxLen => "Max length",
             Field::MinPoints => "Min letter points",
@@ -106,6 +127,9 @@ impl Field {
             Field::MaxConsonants => "Max consonants",
             Field::MaxVowels => "Max vowels",
             Field::Cursed => "Cursed",
+            Field::LevelTier => "Difficulty",
+            Field::LevelFaction => "Faction",
+            Field::LevelStarts => "Starting buildings start with",
         }
     }
 
@@ -131,6 +155,9 @@ impl Field {
             Field::Harvests => Resource::ALL.map(Tick::Harvests).to_vec(),
             Field::Status => [Status::Known, Status::Unlocked, Status::Favorite].map(Tick::Status).to_vec(),
             Field::StatusMore => [Status::Mastered, Status::Partial].map(Tick::Status).to_vec(),
+            Field::LevelTier => Tier::ALL.into_iter().take(4).map(Tick::Tier).collect(),
+            Field::LevelTierMore => Tier::ALL.into_iter().skip(4).map(Tick::Tier).collect(),
+            Field::LevelFaction => Faction::ALL.map(Tick::Faction).to_vec(),
             _ => Vec::new(),
         }
     }
@@ -325,7 +352,14 @@ impl App {
             Field::MaxConsonants => Value::Most(s.max_consonants),
             Field::MaxVowels => Value::Most(s.max_vowels),
             Field::Cursed => Value::Tri(s.cursed),
-            Field::Kind | Field::Harvests | Field::Status | Field::StatusMore => Value::Ticks,
+            Field::LevelStarts => Value::Letter(s.level.starts),
+            Field::Kind
+            | Field::Harvests
+            | Field::Status
+            | Field::StatusMore
+            | Field::LevelTier
+            | Field::LevelTierMore
+            | Field::LevelFaction => Value::Ticks,
         }
     }
 
@@ -355,6 +389,7 @@ impl App {
             (Field::MaxConsonants, Value::Most(n)) => s.max_consonants = n,
             (Field::MaxVowels, Value::Most(n)) => s.max_vowels = n,
             (Field::Cursed, Value::Tri(tri)) => s.cursed = tri,
+            (Field::LevelStarts, Value::Letter(letter)) => s.level.starts = letter,
             // A value of another kind than the field holds: nothing to give it.
             _ => {}
         }
@@ -391,7 +426,9 @@ impl App {
                 let ticks = field.ticks();
                 if c == 'a' {
                     ticks.into_iter().for_each(|tick| self.search.ask(tick, Tri::Any));
-                } else if let Some(&tick) = ticks.iter().find(|tick| tick.label().starts_with(c)) {
+                } else if let Some(&tick) =
+                    ticks.iter().find(|tick| tick.label().to_lowercase().starts_with(c))
+                {
                     self.cycle(tick);
                 } else {
                     return;
@@ -458,7 +495,49 @@ impl App {
         self.refresh();
     }
 
+    /// The fields of the tab showing: the first, and one past the last.
+    pub(super) fn search_rows(&self) -> (usize, usize) {
+        match self.form.tab {
+            Tab::Unit => (self.first_search_row(), SEARCH_ROWS - LEVEL_ROWS),
+            Tab::Level => (SEARCH_ROWS - LEVEL_ROWS, SEARCH_ROWS),
+        }
+    }
+
+    /// The grid of tick boxes under them: how many there are, and how many to a line.
+    pub(super) fn search_grid(&self) -> (usize, usize) {
+        match self.form.tab {
+            Tab::Unit => (self.store.search_stats.len(), STAT_COLUMNS),
+            Tab::Level => (Mod::all().len(), 1),
+        }
+    }
+
+    /// Keeps the cursor on the tab showing.
+    pub(super) fn keep_search_cursor(&mut self) {
+        let ((first, end), (cells, _)) = (self.search_rows(), self.search_grid());
+        let at = self.form.cursor;
+        if !(first..end).contains(&at) && !(SEARCH_ROWS..SEARCH_ROWS + cells).contains(&at) {
+            self.form.cursor = first;
+        }
+    }
+
+    /// Steps the tick box of a level modifier: must have, must not, either.
+    fn toggle_level_mod(&mut self, index: usize) {
+        let Some(&id) = Mod::all().get(index) else { return };
+        let mods = &mut self.search.level.mods;
+        match mods.get(&id).copied() {
+            None => mods.insert(id, true),
+            Some(true) => mods.insert(id, false),
+            Some(false) => mods.remove(&id),
+        };
+        self.form.cursor = SEARCH_ROWS + index;
+        self.refresh();
+    }
+
+    /// A tick box of the grid under the fields: a stat's, or a level modifier's.
     pub(super) fn toggle_stat(&mut self, index: usize) {
+        if self.form.tab == Tab::Level {
+            return self.toggle_level_mod(index);
+        }
         let Some(name) = self.store.search_stats.get(index) else { return };
         let name = name.clone();
         match self.search.stats.iter().position(|stat| *stat == name) {

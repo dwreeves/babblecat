@@ -1,5 +1,6 @@
 //! Card text: a word's stats and effects, worded and toned as the game's own card.
 
+use super::talents::Boost;
 use super::unit::{Body, Measure, Op, Unit};
 
 /// How a piece of card text is shown, following the game's own card.
@@ -166,33 +167,49 @@ impl Row {
 }
 
 impl Unit {
-    fn rows(&self) -> Vec<Row> {
+    /// The stat rows under `boost`. The talents raise the values the way the
+    /// game's own card does; what is told apart from the standard building
+    /// is still the word's own.
+    fn rows(&self, boost: &Boost) -> Vec<Row> {
+        let raised = |stat: Measure, by: f32| Measure { value: stat.value + by, ..stat };
+        // A base the level has at 1: the word keeps what it has over the standard building.
+        let based = |stat: Measure, one: bool| {
+            let over = stat.delta.max(0.0);
+            if one { Measure { value: 1.0 + over, delta: over } } else { stat }
+        };
         match &self.body {
             Body::Tower(t) => {
                 // The game's attack speed stat: 2 is one shot a second.
-                let speed = 2.0 + t.speed_bonus();
+                let speed = (2.0 + t.speed_bonus()) * (1.0 + boost.attack_speed);
                 let rate = (speed.max(0.01) / 2.0).powf(0.78);
                 let shots = format!("{} ({}/sec)", fmt(speed), num(rate));
+                let base = based(t.damage, boost.damage_one);
+                let damage = (base.value + boost.flat_damage) * (1.0 + boost.damage);
                 vec![
-                    Row::health(t.health),
+                    Row::health(based(t.health, boost.health_one)),
                     Row::plain("ARMOR", "Armor", t.armor),
-                    Row::plain("DMG", "Dmg", t.damage),
+                    Row::plain("DMG", "Dmg", Measure { value: damage, ..base }),
                     Row::new("ATK SPD", "Atk Spd", shots, t.speed_bonus()),
-                    Row::plain("RANGE", "Range", t.range),
+                    Row::plain("RANGE", "Range", raised(based(t.range, boost.range_one), boost.range)),
                 ]
             }
             Body::Harvester(h) => {
-                let every = format!("{}s", num(h.interval.value));
+                let interval = if boost.harvest_speed > 0.0 {
+                    h.interval.value.max(0.3) / (1.0 + boost.harvest_speed)
+                } else {
+                    h.interval.value
+                };
+                let every = format!("{}s", num(interval));
                 vec![
-                    Row::health(h.health),
+                    Row::health(based(h.health, boost.health_one)),
                     Row::plain("ARMOR", "Armor", h.armor),
-                    Row::plain("HARVEST", "Harvest", h.amount),
+                    Row::plain("HARVEST", "Harvest", raised(h.amount, boost.harvest)),
                     Row {
                         lower_better: true,
                         suffix: "s",
                         ..Row::new("INTERVAL", "Hrv Spd", every, h.interval.delta)
                     },
-                    Row::plain("RANGE", "Range", h.range),
+                    Row::plain("RANGE", "Range", raised(h.range, boost.range)),
                 ]
             }
             _ => Vec::new(),
@@ -219,8 +236,13 @@ impl Unit {
             .collect()
     }
 
-    /// The body of the game's card for this word, one entry per line.
+    /// The body of the game's card for this word, one entry per line, before any talents.
     pub(crate) fn card(&self) -> Vec<Styled> {
+        self.card_with(&Boost::default())
+    }
+
+    /// The card with what the talents add.
+    pub(crate) fn card_with(&self, boost: &Boost) -> Vec<Styled> {
         if self.kind().is_mod() {
             let mut lines = self.delta_text();
             if lines.is_empty() {
@@ -235,13 +257,14 @@ impl Unit {
                 Piece::new(self.resources().join(", "), Tone::Plain),
             ]);
         }
-        for row in self.rows() {
+        for row in self.rows(boost) {
             let mut line = Vec::new();
             row.write(&mut line, ": ");
             lines.push(line);
         }
         if !self.specials.is_empty() {
-            let text: Vec<String> = self.specials.iter().map(|s| special_text(&s.name, s.value)).collect();
+            let special = |s: &super::unit::Special| special_text(&s.name, boost.special(&s.name, s.value));
+            let text: Vec<String> = self.specials.iter().map(special).collect();
             lines.push(vec![Piece::new("SPECIAL: ", Tone::Label), Piece::new(text.join(", "), Tone::Plain)]);
         }
         // Pad the labels so the values line up.
@@ -255,17 +278,23 @@ impl Unit {
     /// One line for tables: what a harvester gathers, the stats that differ
     /// from the standard building, the specials, and a mod's effects.
     pub(crate) fn summary(&self) -> Styled {
+        self.summary_with(&Boost::default())
+    }
+
+    /// The same with what the talents add.
+    pub(crate) fn summary_with(&self, boost: &Boost) -> Styled {
         let mut parts: Vec<Styled> = Vec::new();
         if !self.resources().is_empty() {
             parts.push(vec![Piece::new(self.resources().join("+"), Tone::Plain)]);
         }
-        for row in self.rows().iter().filter(|r| !r.standard()) {
+        for row in self.rows(boost).iter().filter(|r| !r.standard()) {
             let mut part = Vec::new();
             row.write(&mut part, " ");
             parts.push(part);
         }
         for s in &self.specials {
-            parts.push(vec![Piece::new(special_text(&s.name, s.value), Tone::Plain)]);
+            let value = boost.special(&s.name, s.value);
+            parts.push(vec![Piece::new(special_text(&s.name, value), Tone::Plain)]);
         }
         parts.extend(self.delta_text());
         parts.join(&Piece::new(", ", Tone::Label))
@@ -274,7 +303,7 @@ impl Unit {
     /// What the word is good for, by name alone: the stats it has over the
     /// standard building, its specials and what it adds as a modifier.
     pub(crate) fn stat_names(&self) -> Vec<String> {
-        let rows = self.rows();
+        let rows = self.rows(&Boost::default());
         let mut names: Vec<String> =
             rows.iter().filter(|row| row.buffed()).map(|row| row.name.to_string()).collect();
         names.extend(self.specials.iter().map(|s| stat_name(&s.name)));

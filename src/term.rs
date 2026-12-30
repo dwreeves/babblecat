@@ -160,3 +160,14 @@ mod stand_in {
         pub(crate) modifiers: KeyModifiers,
     }
 }
+
+/// Option with left or right, as terminals that take it for a word's move
+/// send it (Ghostty, say): Alt with B or F. Read back as the arrow it was.
+pub(crate) fn word_arrow(key: KeyEvent) -> KeyEvent {
+    let code = match key.code {
+        KeyCode::Char('b') if key.modifiers == KeyModifiers::ALT => KeyCode::Left,
+        KeyCode::Char('f') if key.modifiers == KeyModifiers::ALT => KeyCode::Right,
+        code => code,
+    };
+    KeyEvent::new(code, key.modifiers)
+}

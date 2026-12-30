@@ -2,10 +2,10 @@
 //! building's letter in it and its name along the bottom. The grid view of
 //! the loadout and of the used words.
 
-use super::App;
 use super::glyph::glyph_small;
 use super::layout::cells;
 use super::theme::{self, dim, kind_color};
+use super::{Action, App};
 use crate::data::{Unit, UnitId};
 use crate::level::Level;
 use ratatui::Frame;
@@ -95,7 +95,8 @@ impl Tiles<'_> {
         let name = if barred { theme::barred() } else { Style::new() };
         let name = if on { name } else { name.add_modifier(Modifier::DIM) };
         let under = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner }.intersection(inner);
-        f.render_widget(Paragraph::new(format!(" {}", unit.word.to_uppercase())).style(name), under);
+        let word = Line::from(vec![Span::raw(" "), Span::styled(unit.word.to_uppercase(), name)]);
+        f.render_widget(Paragraph::new(word), under);
     }
 
     /// An arrow three rows tall, halfway down a page `rows` tall.
@@ -111,9 +112,9 @@ impl Tiles<'_> {
     }
 
     /// Draws the page the selected tile is on. Says where each tile went, by
-    /// index, and that it is a tile: an arrow answers for the tile a click on
-    /// it should move to. And says how the page was laid out, and which page
-    /// of how many it is where there are several.
+    /// index, with what a click there does: a tile opens its word, and an
+    /// arrow moves to the tile a page that way. And says how the page was
+    /// laid out, and which page of how many it is where there are several.
     pub(super) fn render(&self, app: &App, f: &mut Frame, area: Rect) -> Shown {
         let count = self.slots.max(self.ids.len());
         let fit = Fit::of(area.width, area.height, count);
@@ -126,16 +127,18 @@ impl Tiles<'_> {
             let y = area.y + cells(place / fit.across) * TILE_ROWS;
             let at = Rect::new(x, y, TILE, TILE_ROWS).intersection(area);
             self.tile(app, f, at, n);
-            shown.push((n, at, true));
+            shown.push((n, at, Action::Tile(n)));
         }
         // A click on an arrow turns the page that way.
         let rows = cells(fit.down) * TILE_ROWS;
         if first > 0 {
-            shown.push((first - fit.page(), Self::arrow(f, area.x, area, rows, true), false));
+            let to = first - fit.page();
+            shown.push((to, Self::arrow(f, area.x, area, rows, true), Action::UsedRow(to)));
         }
         if first + fit.page() < count {
             let x = left + cells(fit.across) * step;
-            shown.push((first + fit.page(), Self::arrow(f, x, area, rows, false), false));
+            let to = first + fit.page();
+            shown.push((to, Self::arrow(f, x, area, rows, false), Action::UsedRow(to)));
         }
         let pages = count.div_ceil(fit.page());
         let page = (pages > 1).then(|| format!(" {}/{pages} ", first / fit.page() + 1));
@@ -145,7 +148,8 @@ impl Tiles<'_> {
 
 /// What `Tiles::render` drew.
 pub(super) struct Shown {
-    pub(super) tiles: Vec<(usize, Rect, bool)>,
+    /// The tiles and the arrows: the tile each is for, where it is and what a click there does.
+    pub(super) tiles: Vec<(usize, Rect, Action)>,
     pub(super) fit: Fit,
     /// "2/3", where there is more than one page.
     pub(super) page: Option<String>,

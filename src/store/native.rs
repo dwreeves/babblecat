@@ -5,6 +5,7 @@ use super::{
     CacheUse, Engine, LETTER_VALUES, MOD_HEALTH, VOWELS, column, effect_columns, letter_column, literal, site,
 };
 use crate::data::{Body, Db, FileStamp, Unit, UnitId, letter_value};
+use crate::level::Level;
 use anyhow::{Context, Result};
 use duckdb::types::Value;
 use duckdb::{Connection, appender_params_from_iter, params, params_from_iter};
@@ -180,6 +181,7 @@ fn add_site_tables(conn: &Connection, db: &Db, assets: &[(&str, Vec<u8>)]) -> Re
     let mut meta = conn.prepare("INSERT INTO meta VALUES (?, ?)")?;
     meta.execute(params!["blacklisted", db.blacklisted.to_string()])?;
     meta.execute(params!["loadout", db.save.loadout.join(",")])?;
+    meta.execute(params!["talents", db.save.talents.listed()])?;
     let mut blobs = conn.prepare("INSERT INTO assets VALUES (?, ?)")?;
     for (name, data) in assets {
         blobs.execute(params![name, data])?;
@@ -235,7 +237,8 @@ pub(super) fn create_tables(conn: &Connection, stat_columns: &[String]) -> Resul
              doubled INTEGER, max_repeat INTEGER, adjacent_double BOOLEAN, cursed BOOLEAN, palindrome BOOLEAN,
              first_edge TINYINT, last_edge TINYINT, {},
              damage DOUBLE, \"range\" DOUBLE, attack_interval DOUBLE, health DOUBLE, armor DOUBLE,
-             harvest_amount DOUBLE, harvest_interval DOUBLE, harvest_range DOUBLE, resources VARCHAR
+             harvest_amount DOUBLE, harvest_interval DOUBLE, harvest_range DOUBLE, resources VARCHAR,
+             level_tier VARCHAR, level_faction VARCHAR, level_starts VARCHAR, level_mods VARCHAR
              {stats});
          CREATE TABLE effects (id UINTEGER, seq UINTEGER, stat VARCHAR, value DOUBLE);",
         letters.join(", "),
@@ -484,6 +487,20 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
             delta("harvest_range"),
             Value::Null,
         ]),
+    }
+    // The level the word makes, if it makes one: its modifiers by name, each between spaces.
+    if db.level_problem(&u.word).is_none() {
+        let level = Level::of(&u.word);
+        let starts = level.starters.first_letter().map(|letter| char::from(letter).to_string());
+        let mods: String = level.mods.iter().map(|id| format!(" {}", id.key())).collect();
+        row.extend([
+            Value::Text(level.difficulty.name().to_string()),
+            Value::Text(level.faction.name().to_string()),
+            starts.map_or(Value::Null, Value::Text),
+            Value::Text(format!("{mods} ")),
+        ]);
+    } else {
+        row.extend([Value::Null, Value::Null, Value::Null, Value::Null]);
     }
     for col in stat_columns {
         let v = match (&u.body, col.as_str()) {

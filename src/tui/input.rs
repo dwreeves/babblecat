@@ -2,10 +2,10 @@
 
 use super::field::Edit;
 use super::layout::{cells, paged, stepped};
-use super::search::{FIELDS, Field, SEARCH_ROWS, STAT_COLUMNS};
+use super::search::{self, FIELDS, Field, SEARCH_ROWS};
 use super::word::TableKind;
-use super::{Action, App, Focus, OPTIONS, Pane, Popup, SORTS, Step};
-use crate::data::LOADOUT_MAX;
+use super::{Action, App, Ask, Focus, OPTIONS, Pane, Popup, SORTS, Step, loadout};
+use crate::data::{LOADOUT_MAX, Talents};
 use crate::filter::Search;
 use crate::split::{SplitSearch, SplitSort};
 use crate::term::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -103,6 +103,7 @@ impl App {
             Action::HelpTab(tab) => (self.help_tab, self.help_offset) = (tab, 0),
             // The quit question sits on top of whatever else is open.
             Action::Close if self.confirm_quit => self.confirm_quit = false,
+            Action::Close if self.confirm_level.is_some() => self.confirm_level = None,
             Action::Close => self.popup = self.back.pop(),
             Action::Quit => self.quit = true,
             Action::Undo => self.undo_build(),
@@ -114,6 +115,9 @@ impl App {
                 }
                 if p == Popup::Help {
                     self.help_offset = 0;
+                }
+                if p == Popup::Loadout {
+                    self.loadout_tab = loadout::Tab::Loadout;
                 }
                 // The loadout opened from the level goes back to it.
                 match (p, self.popup) {
@@ -131,7 +135,7 @@ impl App {
                         SORTS.iter().position(|k| *k == self.sort).unwrap_or(0)
                     };
                 }
-                self.form.cursor = self.form.cursor.max(self.first_search_row());
+                self.keep_search_cursor();
                 self.popup = Some(p);
             }
             Action::Focus(f) => self.inputs.focus = f,
@@ -172,7 +176,7 @@ impl App {
                 if self.inputs.focus == Focus::Missing {
                     self.inputs.focus = Focus::Letters;
                 }
-                self.form.cursor = self.form.cursor.max(self.first_search_row());
+                self.keep_search_cursor();
                 self.refresh();
             }
             Action::ToggleBuiltOnly => {
@@ -182,9 +186,28 @@ impl App {
             Action::SearchRow(i) => self.form.cursor = i,
             Action::SearchAdjust(i, step) => self.adjust_search(i, step),
             Action::StatToggle(i) => self.toggle_stat(i),
-            Action::UsedGrid(grid) => self.grid_used = grid,
-            Action::Look(look) => self.rack_look = look,
-            Action::LoadoutGrid(grid) => self.grid = grid,
+            Action::UsedGrid(grid) => (self.grid_used, self.options_changed) = (grid, true),
+            Action::Look(look) => (self.rack_look, self.options_changed) = (look, true),
+            Action::LoadoutGrid(grid) => (self.grid, self.options_changed) = (grid, true),
+            Action::SwapView if self.on_loadout() => self.perform(Action::LoadoutGrid(!self.grid)),
+            Action::SwapView => self.perform(Action::UsedGrid(!self.grid_used)),
+            Action::Talents => {
+                self.perform(Action::Open(Popup::Loadout));
+                self.loadout_tab = loadout::Tab::Talents;
+            }
+            Action::LoadoutTab(tab) => self.loadout_tab = tab,
+            Action::SearchTab(tab) => {
+                (self.form.tab, self.form.offset) = (tab, 0);
+                self.form.cursor = self.search_rows().0;
+            }
+            Action::Talent(row, pick) => {
+                if let Some(slot) = self.talents.picks.get_mut(row) {
+                    (*slot, self.talent_cursor) = (pick, row);
+                }
+            }
+            Action::ToggleTalents => self.talents_on = !self.talents_on,
+            Action::TalentsClear => self.talents = Talents::default(),
+            Action::TalentsReset => self.talents = self.db.save.talents,
             Action::SearchPick(row, option) => self.pick(row, option),
             Action::CopySearch => {
                 let sql = self.search_text();
@@ -200,10 +223,20 @@ impl App {
                 let word = self.level_modal.input.to_string();
                 // Empty clears the level; otherwise only words the game accepts load.
                 if word.is_empty() || self.db.level_problem(&word).is_none() {
-                    self.load_level(&word);
+                    self.ask_level(&word);
                 }
             }
-            Action::LevelClear => self.load_level(""),
+            Action::LevelClear => self.ask_level(""),
+            Action::LevelFresh | Action::LevelKeep => {
+                if let Some((word, _)) = self.confirm_level.take() {
+                    self.load_level(&word, action == Action::LevelKeep);
+                }
+            }
+            Action::LevelProceed => {
+                if let Some((word, _)) = self.confirm_level.take() {
+                    self.ask_used(&word);
+                }
+            }
             Action::UsedAdd => {
                 // No rack letters spent, no level rules applied.
                 if let Some((id, _)) = self.db.get(&self.used_modal.input) {
@@ -224,15 +257,14 @@ impl App {
             Action::UsedRow(i) if self.on_loadout() => self.loadout_modal.cursor = i.min(LOADOUT_MAX - 1),
             Action::UsedRow(i) => self.used_modal.cursor = i,
             Action::UsedRemove if self.on_loadout() => {
-                if self.loadout_modal.cursor < self.built.loadout.len() {
-                    self.built.loadout.remove(self.loadout_modal.cursor);
-                    self.loadout_changed();
+                let at = self.loadout_modal.cursor;
+                if at < self.built.loadout.len() {
+                    self.edit_loadout(|loadout| {
+                        loadout.remove(at);
+                    });
                 }
             }
-            Action::UsedClear if self.on_loadout() => {
-                self.built.loadout.clear();
-                self.loadout_changed();
-            }
+            Action::UsedClear if self.on_loadout() => self.edit_loadout(Vec::clear),
             Action::UsedRemove => {
                 if self.used_modal.cursor < self.built.used.len() {
                     let id = self.built.used.remove(self.used_modal.cursor);
@@ -300,6 +332,15 @@ impl App {
             self.confirm_quit = true;
             return;
         }
+        // A level waiting to load: Enter goes on, K keeps the used words, anything else calls it off.
+        if let Some((_, ask)) = &self.confirm_level {
+            return self.perform(match (ask, key.code) {
+                (Ask::Loadout, KeyCode::Enter) => Action::LevelProceed,
+                (Ask::Used, KeyCode::Enter | KeyCode::Char('c' | 'C')) => Action::LevelFresh,
+                (Ask::Used, KeyCode::Char('k' | 'K')) => Action::LevelKeep,
+                _ => Action::Close,
+            });
+        }
         self.copied = None;
         let Some(popup) = self.popup else { return self.key_main(key) };
         if key.code == KeyCode::Esc {
@@ -346,6 +387,9 @@ impl App {
         };
         if let Some(popup) = shortcut {
             return self.perform(Action::Open(popup));
+        }
+        if ctrl && code == KeyCode::Char('y') {
+            return self.perform(Action::Talents);
         }
         // Keys of the list and the panes, which the text box would otherwise take.
         match code {
@@ -411,6 +455,7 @@ impl App {
             KeyCode::Enter => return self.perform(Action::LevelLoad),
             KeyCode::Char('x') if ctrl => return self.perform(Action::LevelClear),
             KeyCode::Char('d') if ctrl => return self.perform(Action::Open(Popup::Loadout)),
+            KeyCode::Char('y') if ctrl => return self.perform(Action::Talents),
             KeyCode::Up => return *offset = offset.saturating_sub(1),
             KeyCode::Down => return *offset = offset.saturating_add(1),
             KeyCode::PageUp => return *offset = offset.saturating_sub(10),
@@ -445,23 +490,39 @@ impl App {
         if ctrl && code == KeyCode::Char('x') {
             return self.perform(Action::SearchReset);
         }
-        let total = SEARCH_ROWS + self.store.search_stats.len();
+        if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
+            let other =
+                if self.form.tab == search::Tab::Unit { search::Tab::Level } else { search::Tab::Unit };
+            return self.perform(Action::SearchTab(other));
+        }
+        self.keep_search_cursor();
+        let ((first, end), (cells, across)) = (self.search_rows(), self.search_grid());
+        let total = SEARCH_ROWS + cells;
         let at = self.form.cursor;
-        // Past the fields the cursor is on the grid of stats.
-        let stat = at.checked_sub(SEARCH_ROWS);
-        match (code, stat) {
+        // Past the fields the cursor is on the grid of tick boxes.
+        let cell = at.checked_sub(SEARCH_ROWS);
+        match (code, cell) {
             (KeyCode::Enter | KeyCode::Char(' '), Some(i)) => self.toggle_stat(i),
             (KeyCode::Enter, None) => self.popup = None,
-            (KeyCode::Up, Some(i)) if i >= STAT_COLUMNS => self.form.cursor = at - STAT_COLUMNS,
-            (KeyCode::Up, Some(_)) => self.form.cursor = SEARCH_ROWS - 1,
-            (KeyCode::Up, None) => self.form.cursor = stepped(at, -1, total).max(self.first_search_row()),
-            (KeyCode::Down, Some(_)) => self.form.cursor = stepped(at, rows(STAT_COLUMNS), total),
-            (KeyCode::Down, None) | (KeyCode::Right, Some(_)) => self.form.cursor = stepped(at, 1, total),
+            (KeyCode::Up, Some(i)) if i >= across => self.form.cursor = at - across,
+            (KeyCode::Up, Some(_)) => self.form.cursor = end - 1,
+            (KeyCode::Up, None) => self.form.cursor = at.saturating_sub(1).max(first),
+            (KeyCode::Down, Some(_)) => self.form.cursor = stepped(at, rows(across), total),
+            // From the last field down is the grid.
+            (KeyCode::Down, None) if at + 1 >= end => {
+                self.form.cursor = if cells > 0 { SEARCH_ROWS } else { at }
+            }
+            (KeyCode::Down, None) => self.form.cursor = at + 1,
+            (KeyCode::Right, Some(_)) => self.form.cursor = stepped(at, 1, total),
             (KeyCode::Left, Some(_)) => self.form.cursor = (at - 1).max(SEARCH_ROWS),
             (KeyCode::Left, None) => self.adjust_search(at, Step::Back),
             (KeyCode::Right | KeyCode::Char(' '), None) => self.adjust_search(at, Step::Forward),
             (KeyCode::Backspace | KeyCode::Delete, None) if FIELDS.get(at) == Some(&Field::Required) => {
                 self.search.rules.required = None;
+                self.refresh();
+            }
+            (KeyCode::Backspace | KeyCode::Delete, None) if FIELDS.get(at) == Some(&Field::LevelStarts) => {
+                self.search.level.starts = None;
                 self.refresh();
             }
             (KeyCode::Char(c), None) if !ctrl => self.type_search(c),
@@ -483,7 +544,12 @@ impl App {
     }
 
     fn key_used(&mut self, key: KeyEvent) {
+        // In the grid Option with left or right turns the page, however it is sent.
+        let key = if self.grid_used { crate::term::word_arrow(key) } else { key };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('b') {
+            return self.perform(Action::SwapView);
+        }
         let (modal, len) = (&mut self.used_modal, self.built.used.len());
         // The arrows move over the page as it lies. Only left from its left
         // edge and right from its right turn it, to the same row of the next.

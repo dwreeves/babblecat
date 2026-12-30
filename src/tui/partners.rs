@@ -1,6 +1,7 @@
 //! Semantic bonus partners of the selected word, and of everything built.
 
 use super::App;
+use super::index::Fractions;
 use crate::data::UnitId;
 use crate::filter::{Filter, Rules, Sort};
 use crate::semantic::keep_best;
@@ -25,7 +26,7 @@ pub(super) struct Partners {
 
 pub(super) struct PartnerData {
     /// Partner -> fraction of the full bonus.
-    fractions: HashMap<UnitId, f32>,
+    fractions: Fractions,
     /// Already-built buildings first, then partners you can play now, then the rest.
     pub(super) order: Vec<UnitId>,
     pub(super) built: usize,
@@ -95,10 +96,12 @@ pub(super) struct Fit {
 /// The words built so far this level, and the bonuses they offer.
 #[derive(Default)]
 pub(super) struct Built {
-    /// The buildings brought into the level: there before anything is built.
+    /// The buildings brought into a level: they start it among the used words.
     pub(super) loadout: Vec<UnitId>,
     /// In the order they were built. May repeat.
     pub(super) used: Vec<UnitId>,
+    /// Those of them the loadout put there.
+    pub(super) brought: Vec<UnitId>,
     /// Goes up with every change to `used`.
     pub(super) version: u32,
     /// For each word, the built words it has a semantic bonus with, best first.
@@ -112,9 +115,9 @@ pub(super) struct Built {
 }
 
 impl Built {
-    /// Everything standing: the loadout, then what was built.
+    /// Everything standing: the loadout is among the used words from the start.
     pub(super) fn all(&self) -> impl Iterator<Item = UnitId> + '_ {
-        self.loadout.iter().chain(&self.used).copied()
+        self.used.iter().copied()
     }
 }
 
@@ -156,13 +159,9 @@ impl App {
 
     /// The partners of a word; `None` without semantic data.
     pub(super) fn partners_of(&mut self, id: UnitId) -> Option<Partners> {
-        let sem = self.index.sem.clone()?;
-        let unit = self.unit(id);
-        let fractions = if unit.kind().is_mod() {
-            self.index.thresholds().map(|t| sem.hosts_for(&self.db, t, &unit.word))
-        } else {
-            Some(sem.mods_for(&self.db, &unit.word))
-        };
+        self.index.sem.as_ref()?;
+        // None yet for a modifier whose index is still being built.
+        let fractions = self.index.partners(&self.db, id);
         let (data, error) = match fractions.map(|fractions| self.rank_partners(id, fractions)) {
             Some(Ok(data)) => (Some(data), None),
             Some(Err(e)) => (None, Some(format!("{e:#}"))),
@@ -180,7 +179,7 @@ impl App {
 
     /// Orders the partners of word `id`: what is built, then what can be
     /// played now, then what the rack can't spell, then what the level forbids.
-    fn rank_partners(&mut self, id: UnitId, fractions: HashMap<UnitId, f32>) -> Result<PartnerData> {
+    fn rank_partners(&mut self, id: UnitId, fractions: Fractions) -> Result<PartnerData> {
         let key = PartnerKey::Word(id);
         self.store.set_partners(key, &fractions)?;
         let fraction = |id: &UnitId| fractions.get(id).copied().unwrap_or(0.0);
@@ -212,11 +211,12 @@ impl App {
         // Unplayable: the level allows it but the rack can't spell it.
         // Fewest missing letters first, so near misses lead.
         let allowed = Filter { rack: None, ..playable_filter };
-        let mut unplayable: Vec<UnitId> = search(&allowed)?.into_iter().filter(|i| seen.insert(*i)).collect();
         let rack = self.rack();
-        let short =
-            |id: &UnitId| rack.as_ref().map_or(0, |rack| self.unit(*id).counts.missing_from(rack).len());
-        unplayable.sort_by(|a, b| short(a).cmp(&short(b)).then(rank(a, b)));
+        let short = |id: UnitId| rack.as_ref().map_or(0, |rack| self.unit(id).counts.short_of(rack));
+        let mut unplayable: Vec<(usize, UnitId)> =
+            search(&allowed)?.into_iter().filter(|i| seen.insert(*i)).map(|id| (short(id), id)).collect();
+        unplayable.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| rank(&a.1, &b.1)));
+        let unplayable = unplayable.into_iter().map(|(_, id)| id);
         // Restricted: the level rules it out.
         let mut restricted: Vec<UnitId> = fractions
             .keys()
@@ -241,24 +241,19 @@ impl App {
         built.fits.clear();
         built.best.clear();
         built.pending = false;
-        if let Some(sem) = &self.index.sem {
+        if self.index.sem.is_some() {
             let mut done = HashSet::new();
             for word in built.all().collect::<Vec<_>>() {
                 if !done.insert(word) {
                     continue;
                 }
                 // Both ways: mods for a building in use, buildings for a mod in use.
-                let unit = &self.db[word];
-                let partners = if unit.kind().is_building() {
-                    sem.mods_for(&self.db, &unit.word)
-                } else if let Some(t) = self.index.thresholds() {
-                    sem.hosts_for(&self.db, t, &unit.word)
-                } else {
+                let Some(partners) = self.index.partners(&self.db, word) else {
                     // The index a mod needs is still being built; try again when it is.
                     built.pending = true;
                     continue;
                 };
-                for (partner, fraction) in partners {
+                for (&partner, &fraction) in partners.iter() {
                     built.fits.entry(partner).or_default().push(Fit { partner: word, fraction });
                     keep_best(&mut built.best, partner, fraction);
                 }

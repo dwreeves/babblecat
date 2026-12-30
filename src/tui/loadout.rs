@@ -9,7 +9,7 @@ use super::table::WordTable;
 use super::theme::{self, dim, typing};
 use super::tiles::{DOWN_MOST, TILE_ROWS, Tiles, width_of};
 use super::{Action, App, Pane, Popup, Typed, brief};
-use crate::data::{LOADOUT_MAX, UnitId};
+use crate::data::{LOADOUT_MAX, TALENTS, Talents, UnitId};
 use crate::filter::Filter;
 use crate::store::search_sql;
 use crate::term::{KeyCode, KeyEvent, KeyModifiers};
@@ -25,6 +25,17 @@ const LIST_LEAST: u16 = 44;
 
 /// The most buildings listed to pick from.
 const MOST: usize = 2000;
+
+/// The tabs of the modal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Tab {
+    #[default]
+    Loadout,
+    Talents,
+}
+
+/// The width of a talent in its row.
+const TALENT: u16 = 17;
 
 /// The buildings to pick from.
 #[derive(Default)]
@@ -77,14 +88,90 @@ impl App {
         let Some(&id) = self.picks.ids.get(row) else { return };
         self.picks.selected = row;
         if let Some(at) = self.built.loadout.iter().position(|held| *held == id) {
-            self.built.loadout.remove(at);
+            self.edit_loadout(|loadout| {
+                loadout.remove(at);
+            });
         } else if self.built.loadout.len() < LOADOUT_MAX {
-            self.built.loadout.push(id);
-            self.loadout_modal.cursor = self.built.loadout.len() - 1;
-        } else {
-            return;
+            self.loadout_modal.cursor = self.built.loadout.len();
+            self.edit_loadout(|loadout| loadout.push(id));
         }
-        self.loadout_changed();
+    }
+
+    /// The talents' tab: up and down the rows, left and right through a row's talents.
+    fn key_talents(&mut self, key: KeyEvent) {
+        let row = self.talent_cursor.min(TALENTS.len() - 1);
+        let (picked, most) =
+            (self.talents.picks.get(row).copied().flatten(), TALENTS.get(row).map_or(0, |r| r.len()));
+        // None comes before the first.
+        let at = picked.map_or(0, |pick| usize::from(pick) + 1);
+        let pick = |at: usize| u8::try_from(at).ok().and_then(|at| at.checked_sub(1));
+        match key.code {
+            KeyCode::Up => self.talent_cursor = row.saturating_sub(1),
+            KeyCode::Down => self.talent_cursor = (row + 1).min(TALENTS.len() - 1),
+            KeyCode::Left => self.perform(Action::Talent(row, pick(at.saturating_sub(1)))),
+            KeyCode::Right => self.perform(Action::Talent(row, pick((at + 1).min(most)))),
+            KeyCode::Enter | KeyCode::Char(' ') => self.perform(Action::ToggleTalents),
+            KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.perform(Action::TalentsClear);
+            }
+            KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.perform(Action::TalentsReset);
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_talents(&mut self, f: &mut Frame, inner: Rect) {
+        let on = self.talents_on;
+        let cursor = self.talent_cursor.min(TALENTS.len() - 1);
+        let radio = |picked: bool, name: &str| format!("({}) {name}", if picked { "o" } else { " " });
+        for ((row, &picked), n) in TALENTS.iter().zip(&self.talents.picks).zip(0u16..) {
+            let line = Rect::new(inner.x + 1, inner.y + 1 + n, inner.width.saturating_sub(2), 1);
+            let line = line.intersection(inner);
+            f.render_widget(Paragraph::new(format!(" {}", n + 1)).style(dim()), line);
+            let names = std::iter::once("None").chain(row.iter().map(|talent| talent.name));
+            for ((name, at), pick) in names.zip(0u16..).zip(std::iter::once(None).chain((0u8..).map(Some))) {
+                let cell = Rect { x: line.x + 4 + at * TALENT, width: TALENT - 2, ..line }.intersection(line);
+                let style = match (pick == picked, on && pick.is_some()) {
+                    (true, true) => Style::new().fg(theme::ORANGE),
+                    (true, false) => Style::new(),
+                    (false, _) => dim(),
+                };
+                let style = style.patch(theme::cursor(pick == picked && usize::from(n) == cursor));
+                f.render_widget(Paragraph::new(radio(pick == picked, name)).style(style), cell);
+                self.hits.add(cell, Action::Talent(usize::from(n), pick));
+            }
+        }
+        // What the talents of the row the cursor is on do.
+        let (row, picked) =
+            (TALENTS.get(cursor).copied().unwrap_or_default(), self.talents.picks.get(cursor));
+        let picked = picked.copied().flatten();
+        let said: Vec<Line> = row
+            .iter()
+            .zip(0u8..)
+            .map(|(talent, pick)| {
+                let style = if picked == Some(pick) { Style::new() } else { dim() };
+                Line::styled(format!(" {:<13}{}", talent.name, talent.effect), style)
+            })
+            .collect();
+        let top = inner.y + 2 + cells(TALENTS.len());
+        let below = Rect::new(
+            inner.x + 1,
+            top,
+            inner.width.saturating_sub(2),
+            inner.bottom().saturating_sub(top + 2),
+        );
+        f.render_widget(Paragraph::new(said), below.intersection(inner));
+        let game = self.db.save.talents;
+        let mut buttons = vec![
+            Button::new(if on { "Talents on" } else { "Talents off" }, "Enter", Action::ToggleTalents),
+            Button::new("Clear all", "^X", Action::TalentsClear),
+        ];
+        if game != Talents::default() {
+            buttons.push(Button::new("Reset", "^R", Action::TalentsReset));
+        }
+        buttons.push(CLOSE);
+        self.buttons(f, button_row(inner), &buttons);
     }
 
     /// Moves the cursor of the list of buildings.
@@ -93,7 +180,20 @@ impl App {
     }
 
     pub(super) fn key_loadout(&mut self, key: KeyEvent) {
+        let key = crate::term::word_arrow(key);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match (key.code, self.loadout_tab) {
+            (KeyCode::Tab | KeyCode::BackTab, Tab::Loadout) => {
+                return self.perform(Action::LoadoutTab(Tab::Talents));
+            }
+            (KeyCode::Tab | KeyCode::BackTab, Tab::Talents) => {
+                return self.perform(Action::LoadoutTab(Tab::Loadout));
+            }
+            (KeyCode::Char('y'), _) if ctrl => return self.perform(Action::LoadoutTab(Tab::Talents)),
+            (_, Tab::Talents) => return self.key_talents(key),
+            (KeyCode::Char('b'), _) if ctrl => return self.perform(Action::SwapView),
+            _ => {}
+        }
         // In the grid the free slots are tiles too.
         let slots = if self.grid { LOADOUT_MAX } else { self.built.loadout.len() };
         // A key may come before the list was last drawn.
@@ -142,8 +242,8 @@ impl App {
             line.push(Span::raw("  "));
             line.extend(theme::marks(self.db.save.marks(&u.word), true).spans);
         }
-        line.push(Span::styled(format!("  {} pts  ", u.points), dim()));
-        line.extend(theme::styled(&u.summary(), true).spans);
+        line.push(Span::styled(format!("  {:.1} rating  ", u.rating()), dim()));
+        line.extend(theme::styled(&u.summary_with(&self.boost()), true).spans);
         Line::from(line)
     }
 
@@ -151,17 +251,24 @@ impl App {
         self.refresh_picks();
         let count = self.built.loadout.len();
         // Room for three rows of tiles.
-        let h = f.area().height.saturating_sub(2).clamp(11, 3 * TILE_ROWS + 8);
+        let h = f.area().height.saturating_sub(2).clamp(12, 3 * TILE_ROWS + 9);
         // The slots: as few across as shows them all in the height there is.
         let slots = cells(LOADOUT_MAX);
         let tiles = if self.grid {
-            let down = (h.saturating_sub(8) / TILE_ROWS).clamp(1, DOWN_MOST);
+            let down = (h.saturating_sub(9) / TILE_ROWS).clamp(1, DOWN_MOST);
             let across = (2..4).find(|across| across * down >= slots).unwrap_or(4);
             width_of(across, across * down < slots)
         } else {
             width_of(2, false)
         };
         let inner = self.modal(f, format!(" Loadout ({count}/{LOADOUT_MAX}) "), tiles + LIST + 3, h);
+        let tab = self.loadout_tab;
+        let tabs = [("Loadout", Tab::Loadout), ("Talents", Tab::Talents)];
+        self.tabs(f, inner, &tabs.map(|(name, of)| (name, of == tab, Action::LoadoutTab(of))));
+        let inner = Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner };
+        if tab == Tab::Talents {
+            return self.draw_talents(f, inner);
+        }
         self.scrolls.add(inner, Pane::WordsModal);
 
         // What is typed narrows the list; beside it, how many it leaves and the search in force.
@@ -211,13 +318,15 @@ impl App {
             let shown = tiles.render(self, f, left);
             shown.count(f, under_tiles);
             (self.loadout_modal.across, self.loadout_modal.down) = (shown.fit.across, shown.fit.down);
-            // A tile opens its word; an arrow turns the page.
-            let action = |n, tile| if tile { Action::Tile(n) } else { Action::UsedRow(n) };
-            shown.tiles.into_iter().map(|(n, at, tile)| (at, action(n, tile))).collect::<Vec<_>>()
+            shown.tiles.into_iter().map(|(_, at, action)| (at, action)).collect::<Vec<_>>()
         } else {
             let top = Rect { height: (cells(LOADOUT_MAX) + 1).min(left.height), ..left };
-            let table =
-                WordTable { selected: Some(cursor), level: self.level.as_ref(), ..WordTable::new(&held) };
+            let table = WordTable {
+                selected: Some(cursor),
+                level: self.level.as_ref(),
+                boost: self.boost(),
+                ..WordTable::new(&held)
+            };
             let shown = table.render(&self.db, f, top);
             // The free slots.
             for y in (top.y + 1..top.bottom()).skip(count) {
@@ -240,6 +349,7 @@ impl App {
             selected: Some(selected),
             level: self.level.as_ref(),
             held: Some(&self.built.loadout),
+            boost: self.boost(),
             ..WordTable::new(&self.picks.ids)
         };
         for (n, row) in table.render(&self.db, f, list) {
@@ -254,6 +364,7 @@ impl App {
                 Button::new("Remove slot", "Del", Action::UsedRemove),
                 Button::new("Clear all", "^X", Action::UsedClear),
                 Button::new("Advanced search", "^R", Action::Open(Popup::Search)),
+                Button::new(if self.grid { "Table" } else { "Grid" }, "^B", Action::SwapView),
                 CLOSE,
             ],
         );

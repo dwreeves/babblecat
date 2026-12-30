@@ -74,11 +74,15 @@ fn build_page(web: &Path, out: &Path) -> Result<()> {
     tool(Command::new("npm").args(["run", "--silent", "bundle"]).current_dir(web), "bundling DuckDB's glue")?;
     let mut trunk = Command::new("trunk");
     trunk.args(["build", "--release", "--public-url", "./", "--dist"]).arg(out).arg(web.join("index.html"));
+    // A page has one thread to rank the semantic bonuses on: it must at least
+    // have the vector instructions every current browser runs.
+    let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
+    flags += " -C target-feature=+simd128";
     // The page is for anyone to read: keep this machine's folders out of its messages.
     if let Some(home) = dirs::home_dir().as_deref().and_then(Path::to_str) {
-        let flags = std::env::var("RUSTFLAGS").unwrap_or_default();
-        trunk.env("RUSTFLAGS", format!("{flags} --remap-path-prefix={home}=~").trim());
+        flags += &format!(" --remap-path-prefix={home}=~");
     }
+    trunk.env("RUSTFLAGS", flags.trim());
     tool(&mut trunk, "building the page")
 }
 

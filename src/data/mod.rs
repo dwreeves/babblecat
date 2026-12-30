@@ -5,6 +5,7 @@ mod color;
 mod paths;
 mod raw;
 mod save;
+mod talents;
 mod unit;
 
 pub(crate) use card::{Styled, Tone, capitalized, stat_name};
@@ -13,6 +14,7 @@ pub(crate) use paths::{FileStamp, GamePaths};
 #[cfg(feature = "native")]
 pub(crate) use paths::{cache_dir, resolve};
 pub(crate) use save::{LOADOUT_MAX, Marks, Save};
+pub(crate) use talents::{Boost, TALENTS, Talents};
 pub(crate) use unit::{
     Body, Delta, Harvester, Kind, LetterCounts, Measure, Op, Rgb, Special, Tower, Unit, UnitId, letter_value,
     rating_of, word_points,

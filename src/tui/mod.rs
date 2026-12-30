@@ -28,7 +28,7 @@ mod word;
 
 #[cfg(feature = "native")]
 use crate::data::GamePaths;
-use crate::data::{Db, Kind, LOADOUT_MAX, LetterCounts, Unit, UnitId};
+use crate::data::{Boost, Db, Kind, LOADOUT_MAX, LetterCounts, Talents, Unit, UnitId};
 use crate::filter::{self, Filter, Rules, Search, Sort, Unique};
 use crate::level::{Goal, Level, Mastery};
 use crate::semantic::Semantic;
@@ -45,6 +45,7 @@ use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, E
 #[cfg(feature = "native")]
 use ratatui::crossterm::execute;
 use ratatui::layout::{Position, Rect};
+use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(feature = "native")]
 use std::time::Duration;
@@ -90,7 +91,7 @@ enum Action {
     SetSplitSort(SplitSort),
     /// Into rack mode, or back out of it.
     ToggleSplit,
-    /// What the box under Details shows: the splits that use the word (true), or its bonuses.
+    /// What the box under Details shows: the word's bonuses, or the splits that use it.
     Side(word::TableKind),
     ToggleBuiltOnly,
     SearchRow(usize),
@@ -111,6 +112,26 @@ enum Action {
     Tile(usize),
     LevelLoad,
     LevelClear,
+    /// The answer to the question a level asks: start it afresh, or keep the used words.
+    LevelFresh,
+    LevelKeep,
+    /// Load the level without the buildings it won't let start.
+    LevelProceed,
+    /// The open modal's words as tiles if they were a table, or the other way round.
+    SwapView,
+    /// Open the loadout's modal on its talents.
+    Talents,
+    /// Turn the advanced search to that tab.
+    SearchTab(search::Tab),
+    /// Turn the loadout's modal to that tab.
+    LoadoutTab(loadout::Tab),
+    /// Pick that talent of that row, or none of it.
+    Talent(usize, Option<u8>),
+    /// Stats with the talents, or without.
+    ToggleTalents,
+    TalentsClear,
+    /// The talents as the game has them.
+    TalentsReset,
     UsedRow(usize),
     UsedRemove,
     UsedClear,
@@ -130,7 +151,7 @@ enum Action {
     LevelOf(UnitId),
     /// The same for a rack split: the row of that number in one of the tables of splits.
     Rack(word::Rows, usize),
-    /// Back (false) or forward through what the modal has shown.
+    /// Back or forward through what the modal has shown.
     History(Step),
     /// Open one of a word's tables on its own, larger.
     Table(word::TableKind, UnitId),
@@ -167,6 +188,15 @@ enum Typed {
     Level,
     Used,
     Loadout,
+}
+
+/// What a level asks before it loads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ask {
+    /// It won't let all of the loadout start: go on without those?
+    Loadout,
+    /// More is in use than the loadout: clear it?
+    Used,
 }
 
 /// Which way a key or a click steps through what there is.
@@ -298,6 +328,8 @@ struct WordList {
 
 /// Where the advanced search form's cursor is, and the number being typed there.
 struct SearchForm {
+    /// What the tab showing asks about: a word, or the level it makes.
+    tab: search::Tab,
     cursor: usize,
     /// The row `digits` were typed into.
     typed_row: usize,
@@ -383,7 +415,7 @@ struct App {
     /// The levels mastery goals are picked from.
     mastery: Mastery,
     /// The mastery goals worked out so far; `None` for a word that has none.
-    goals: std::collections::HashMap<UnitId, Option<[Goal; 3]>>,
+    goals: HashMap<UnitId, Option<[Goal; 3]>>,
     /// What was last copied to the clipboard, until the next key or click.
     copied: Option<String>,
     /// The words built from the list, newest last, each with the letters it
@@ -395,6 +427,17 @@ struct App {
     help_tab: help::Tab,
     /// ^C was pressed: asking whether to quit.
     confirm_quit: bool,
+    /// The level waiting to load: asking what becomes of the used words.
+    confirm_level: Option<(String, Ask)>,
+    /// The talents picked: the game's to begin with.
+    talents: Talents,
+    /// Whether the stats shown count them.
+    talents_on: bool,
+    /// Which tab of the loadout's modal is showing, and the row of talents the cursor is on.
+    loadout_tab: loadout::Tab,
+    talent_cursor: usize,
+    /// An option has changed since the options were last saved.
+    options_changed: bool,
     hits: Regions<Action>,
     scrolls: Regions<Pane>,
     quit: bool,
@@ -404,7 +447,7 @@ impl App {
     fn new(db: Arc<Db>, store: Store, sem: Result<Semantic>) -> App {
         let mut app = App {
             mastery: Mastery::new(&db),
-            goals: std::collections::HashMap::new(),
+            goals: HashMap::new(),
             db,
             store,
             index: SemanticIndex::new(sem),
@@ -418,6 +461,7 @@ impl App {
             sort: Sort::default(),
             search: Search::default(),
             form: SearchForm {
+                tab: search::Tab::default(),
                 cursor: search::SPLIT_ROWS,
                 typed_row: 0,
                 digits: String::new(),
@@ -435,7 +479,7 @@ impl App {
             options_cursor: 0,
             list: WordList { ids: Vec::new(), total: 0, error: None, selected: 0, offset: 0, page: 10 },
             split: split::SplitView::default(),
-            detail: Detail { offset: 0, unit: None },
+            detail: Detail::default(),
             partners: None,
             bonus_box_offset: 0,
             popup: None,
@@ -451,6 +495,12 @@ impl App {
             help_offset: 0,
             help_tab: help::Tab::default(),
             confirm_quit: false,
+            confirm_level: None,
+            talents: Talents::default(),
+            talents_on: true,
+            loadout_tab: loadout::Tab::default(),
+            talent_cursor: 0,
+            options_changed: false,
             hits: Regions::new(),
             scrolls: Regions::new(),
             quit: false,
@@ -460,15 +510,86 @@ impl App {
         let buildings =
             last.iter().filter_map(|word| app.db.get(word)).filter(|(_, u)| u.kind().is_building());
         app.built.loadout = buildings.map(|(id, _)| id).take(LOADOUT_MAX).collect();
+        app.talents = app.db.save.talents;
+        // The loadout is standing before anything is built.
+        app.bring();
         app.used_changed();
         app.refresh();
         app
     }
 
-    /// Works the bonuses out again after a change to the loadout.
-    fn loadout_changed(&mut self) {
+    /// What `level` starts with: the loadout, less what it won't let start.
+    fn starting(&self, level: Option<&Level>) -> Vec<UnitId> {
+        let allowed = |id: &UnitId| level.is_none_or(|level| level.starters.allow(&self.unit(*id).word));
+        self.built.loadout.iter().copied().filter(allowed).collect()
+    }
+
+    /// Puts the loadout among the used words, in place of whatever was.
+    fn bring(&mut self) {
+        let starting = self.starting(self.level.as_ref());
+        (self.built.used, self.built.brought) = (starting.clone(), starting);
+        self.undo.clear();
+    }
+
+    /// Whether every used word is one the loadout put there.
+    fn untouched(&self) -> bool {
+        let mut brought = self.built.brought.clone();
+        self.built.used.iter().all(|id| {
+            let at = brought.iter().position(|held| held == id);
+            at.map(|at| brought.swap_remove(at)).is_some()
+        })
+    }
+
+    /// Changes the loadout. Used words that were only the loadout follow it.
+    fn edit_loadout(&mut self, edit: impl FnOnce(&mut Vec<UnitId>)) {
+        let follow = self.untouched();
+        edit(&mut self.built.loadout);
+        if follow {
+            self.bring();
+        }
         self.used_changed();
         self.refresh();
+    }
+
+    /// What the talents add to the stats shown, and what the level takes from them.
+    fn boost(&self) -> Boost {
+        let ones = self.level.as_ref().map_or_default(|level| level.ones);
+        Boost {
+            health_one: ones.health,
+            damage_one: ones.damage,
+            range_one: ones.range,
+            ..if self.talents_on { self.talents.boost() } else { Boost::default() }
+        }
+    }
+
+    /// The options, to be kept for the next time.
+    fn options(&self) -> String {
+        let rack = match self.rack_look {
+            RackLook::Wide => "wide",
+            RackLook::Skinny => "skinny",
+            RackLook::Text => "text",
+        };
+        serde_json::json!({ "loadout_grid": self.grid, "used_grid": self.grid_used, "rack": rack })
+            .to_string()
+    }
+
+    /// Takes up options kept by `options`. Whatever is missing or unreadable is left as it is.
+    pub(crate) fn set_options(&mut self, kept: &str) {
+        let kept: serde_json::Value = serde_json::from_str(kept).unwrap_or_default();
+        let flag = |name: &str| kept.get(name).and_then(serde_json::Value::as_bool);
+        self.grid = flag("loadout_grid").unwrap_or(self.grid);
+        self.grid_used = flag("used_grid").unwrap_or(self.grid_used);
+        self.rack_look = match kept.get("rack").and_then(serde_json::Value::as_str) {
+            Some("wide") => RackLook::Wide,
+            Some("skinny") => RackLook::Skinny,
+            Some("text") => RackLook::Text,
+            _ => self.rack_look,
+        };
+    }
+
+    /// The options to keep, if any has changed since they were last taken.
+    pub(crate) fn take_options(&mut self) -> Option<String> {
+        std::mem::take(&mut self.options_changed).then(|| self.options())
     }
 
     /// Whether the loadout's modal is the one open, not the used words'.
@@ -643,27 +764,55 @@ impl App {
         }
     }
 
-    fn load_level(&mut self, word: &str) {
+    /// Loads a level, asking first when it won't let all of the loadout start.
+    fn ask_level(&mut self, word: &str) {
+        let level = (!word.trim().is_empty()).then(|| Level::of(word));
+        if self.starting(level.as_ref()).len() < self.built.loadout.len() {
+            self.confirm_level = Some((word.to_string(), Ask::Loadout));
+        } else {
+            self.ask_used(word);
+        }
+    }
+
+    /// And then when more is in use than the loadout put there.
+    fn ask_used(&mut self, word: &str) {
+        if self.untouched() {
+            self.load_level(word, false);
+        } else {
+            self.confirm_level = Some((word.to_string(), Ask::Used));
+        }
+    }
+
+    fn load_level(&mut self, word: &str, keep: bool) {
         self.level = (!word.trim().is_empty()).then(|| Level::of(word));
-        self.popup = None;
-        // A level starts with the loadout and nothing built.
-        self.built.used.clear();
-        self.undo.clear();
+        (self.popup, self.confirm_level) = (None, None);
+        // A level starts with the loadout and nothing else built.
+        if !keep {
+            self.bring();
+        }
         self.used_changed();
         self.refresh();
     }
 
+    /// Whether something waits for the keys to pause: `update_partners` then works it out.
+    fn behind(&self) -> bool {
+        self.partners_stale()
+            || self.word_splits_stale()
+            || self.word_modal_stale()
+            || (self.built.pending && self.index.thresholds().is_some())
+    }
+
     /// Draws and handles input until the player quits.
     #[cfg(feature = "native")]
-    fn event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+    fn event_loop(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        options: Option<&std::path::Path>,
+    ) -> Result<()> {
         while !self.quit {
             terminal.draw(|f| self.draw(f))?;
             // Catch the bonus box up as soon as the keys pause.
-            let wait = if self.partners_stale() || self.word_splits_stale() || self.word_modal_stale() {
-                10
-            } else {
-                250
-            };
+            let wait = if self.behind() { 10 } else { 250 };
             if !event::poll(Duration::from_millis(wait))? {
                 self.update_partners();
                 continue;
@@ -685,6 +834,11 @@ impl App {
                 }
             }
             self.settle();
+            if let (Some(kept), Some(file)) = (self.take_options(), options) {
+                // Options that can't be kept are only this session's.
+                file.parent().map(std::fs::create_dir_all);
+                std::fs::write(file, kept).ok();
+            }
         }
         Ok(())
     }
@@ -706,16 +860,25 @@ impl Drop for TerminalGuard {
 #[cfg(feature = "native")]
 pub(crate) fn run(paths: GamePaths, known_only: bool) -> Result<()> {
     let db = Arc::new(Db::load(paths)?);
-    let mut store = Store::new(&db)?;
+    // The semantic data is read while the store is opened: neither needs the other.
+    let (store, sem) = std::thread::scope(|scope| {
+        let sem = scope.spawn(|| Semantic::load(&db));
+        let store = Store::new(&db);
+        (store, sem.join().unwrap_or_else(|_| Err(anyhow::anyhow!("reading the semantic data failed"))))
+    });
+    let mut store = store?;
     store.known_only = known_only;
-    let sem = Semantic::load(&db);
     let mut app = App::new(Arc::clone(&db), store, sem);
     app.index.start(db);
+    let options = dirs::config_dir().map(|dir| dir.join("babblecat").join("options.json"));
+    if let Some(kept) = options.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) {
+        app.set_options(&kept);
+    }
 
     let mut terminal = ratatui::init();
     let _guard = TerminalGuard;
     execute!(std::io::stdout(), EnableMouseCapture)?;
-    app.event_loop(&mut terminal)
+    app.event_loop(&mut terminal, options.as_deref())
 }
 
 /// The browser for a page to drive: the page draws it and hands it the keys and the mouse.
@@ -733,10 +896,28 @@ impl Hosted {
         Hosted(app)
     }
 
-    pub(crate) fn draw(&mut self, f: &mut ratatui::Frame) {
-        // What waits for the keys to pause in a terminal is done before each frame here.
+    /// Takes up options kept from the last visit.
+    pub(crate) fn set_options(&mut self, kept: &str) {
+        self.0.set_options(kept);
+    }
+
+    /// The options to keep for the next visit, if any has changed.
+    pub(crate) fn take_options(&mut self) -> Option<String> {
+        self.0.take_options()
+    }
+
+    /// Whether a frame drawn once the keys have paused would show more than the last one did.
+    pub(crate) fn behind(&self) -> bool {
+        self.0.stale || self.0.behind()
+    }
+
+    /// Draws a frame. What waits for the keys to pause in a terminal waits
+    /// for it here too: `paused` says that they have.
+    pub(crate) fn draw(&mut self, f: &mut ratatui::Frame, paused: bool) {
         self.0.settle();
-        self.0.update_partners();
+        if paused {
+            self.0.update_partners();
+        }
         self.0.draw(f);
     }
 
@@ -748,9 +929,13 @@ impl Hosted {
         (self.0.quit, self.0.confirm_quit) = (false, false);
     }
 
-    pub(crate) fn mouse(&mut self, mouse: crate::term::MouseEvent) {
+    /// Hands the mouse over. False if it did nothing a new frame would show.
+    pub(crate) fn mouse(&mut self, mouse: crate::term::MouseEvent) -> bool {
+        // The pointer's wandering only matters over the advanced search, where it moves the cursor.
+        let idle = mouse.kind == crate::term::MouseEventKind::Moved && self.0.popup != Some(Popup::Search);
         self.0.on_mouse(mouse);
         self.0.quit = false;
+        !idle
     }
 }
 

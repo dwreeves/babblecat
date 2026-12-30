@@ -107,6 +107,11 @@ impl LetterCounts {
         self.0.iter().copied()
     }
 
+    /// How many letters this needs that `rack` lacks.
+    pub(crate) fn short_of(&self, rack: &LetterCounts) -> usize {
+        self.0.iter().zip(rack.0).map(|(&need, have)| usize::from(need.saturating_sub(have))).sum()
+    }
+
     /// The letters this needs that `rack` lacks, uppercase, in alphabetical order.
     pub(crate) fn missing_from(&self, rack: &LetterCounts) -> String {
         let mut out = String::new();

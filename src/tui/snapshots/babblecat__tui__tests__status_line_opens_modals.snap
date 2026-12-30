@@ -10,30 +10,30 @@ expression: screen(&mut app)
 └─────────┘└───────────────│                                                                                              │──────────────────────────┘
  Level: none               │ Boxes                                                                                        │
  Kind: all   Sort: rating  │   Rack              your letters; empty lists every word                                     │
- Loadout (0/5):            │   Off by            letters a word may be short of, shown in yellow                          │
- Used (0):                 │   Pattern           letters the word must have                                               │
-┌ Words ───────────────────│   Condition         a rule of your own                                                       │──────────────────────────┐
-│Word                     P│                                                                                              │          ██████████      │
-│DRILLABILITIES   TWR      │ Numbers                                                                                      │        ▓▓▓▓████▓▓████    │
-│BANANA           TWR      │   Orange            better than the standard building                                        │          ▓▓████▓▓▓▓████  │
-│FARM             HRV      │   Red               worse                                                                    │          ▓▓████  ▓▓████  │
-│RETAIN           MOD      │                     all before talents                                                       │          ▓▓████  ▓▓████  │
-│RETINA           TWR      │                                                                                              │          ▓▓████  ████    │
-│AXE              TWR      │ Your save                                                                                    │          ██████████      │
-│FRY              MOD ♥·   │   ♥                 favorite                                                                 │        ▓▓▓▓▓▓▓▓▓▓        │
-│FARE             HRV      │   ●                 unlocked                                                                 │                          │
-│FINE             MOD      │   ·                 known                                                                    │                          │
-│FIRE             TWR      │   ⭑                 mastered                                                                 │                          │
-│FORE             TWR      │   ⭒                 partly mastered                                                          │──────────────────────────┘
-│STONE            TWR  ●⭒  │                                                                                              │──────────────────────────┐
-│BURN             MOD      │ Semantic Bonuses                                                                             │atus     Stats            │
-│MINE             HRV      │   built             already built                                                            │                          │
-│SOUP             HRV ♥●⭑  │   playable          the rack spells it and the level allows it                               │                          │
-│DIRE             MOD      │   unplayable        the level allows it, the rack can't spell it                             │                          │
-│HOT              MOD      │   restricted        the level forbids it                                                     │                          │
-│NEW              MOD  ·   │                                                                                              │                          │
-│OLD              MOD      │ Rack mode                                                                                    │                          │
-│TIN              TWR      │   Splits            ways to spend the rack on several words                                  │                          │
+ Used (0):                 │   Off by            letters a word may be short of, shown in yellow                          │
+┌ Words ───────────────────│   Pattern           letters the word must have                                               │──────────────────────────┐
+│Word                     P│   Condition         a rule of your own                                                       │          ██████████      │
+│DRILLABILITIES   TWR      │                                                                                              │        ▓▓▓▓████▓▓████    │
+│BANANA           TWR      │ Numbers                                                                                      │          ▓▓████▓▓▓▓████  │
+│FARM             HRV      │   Orange            better than the standard building                                        │          ▓▓████  ▓▓████  │
+│RETAIN           MOD      │   Red               worse                                                                    │          ▓▓████  ▓▓████  │
+│RETINA           TWR      │                     talents count in what is shown, never in a search                        │          ▓▓████  ████    │
+│AXE              TWR      │                                                                                              │          ██████████      │
+│FRY              MOD ♥·   │ Your save                                                                                    │        ▓▓▓▓▓▓▓▓▓▓        │
+│FARE             HRV      │   ♥                 favorite                                                                 │                          │
+│FINE             MOD      │   ●                 unlocked                                                                 │                          │
+│FIRE             TWR      │   ·                 known                                                                    │                          │
+│FORE             TWR      │   ⭑                 mastered                                                                 │──────────────────────────┘
+│STONE            TWR  ●⭒  │   ⭒                 partly mastered                                                          │──────────────────────────┐
+│BURN             MOD      │                                                                                              │atus     Stats            │
+│MINE             HRV      │ Semantic Bonuses                                                                             │                          │
+│SOUP             HRV ♥●⭑  │   built             already built                                                            │                          │
+│DIRE             MOD      │   playable          the rack spells it and the level allows it                               │                          │
+│HOT              MOD      │   unplayable        the level allows it, the rack can't spell it                             │                          │
+│NEW              MOD  ·   │   restricted        the level forbids it                                                     │                          │
+│OLD              MOD      │                                                                                              │                          │
+│TIN              TWR      │ Rack mode                                                                                    │                          │
+│                          │   Splits            ways to spend the rack on several words                                  │                          │
 │                          │                                              ▼                                               │                          │
 │                          │  Close Esc                                                                                   │                          │
 └──────────────────────────└──────────────────────────────────────────────────────────────────────────────────────────────┘──────────────────────────┘

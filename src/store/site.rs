@@ -6,8 +6,8 @@
 
 use super::Engine;
 use crate::data::{
-    Body, Db, Delta, GamePaths, Harvester, Kind, LetterCounts, Marks, Measure, Op, Rgb, Save, Special, Tower,
-    Unit, word_points,
+    Body, Db, Delta, GamePaths, Harvester, Kind, LetterCounts, Marks, Measure, Op, Rgb, Save, Special,
+    Talents, Tower, Unit, word_points,
 };
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
@@ -214,7 +214,9 @@ pub(crate) fn read_db(engine: &dyn Engine) -> Result<Db> {
         let on = |n: usize| at(n) > 0.0;
         (word, Marks { favorite: on(0), unlocked: on(1), known: on(2), mastery: byte(at(3)) })
     });
-    let save = Save::from_marks(marks, loadout);
+    // Already only the rows the rank had opened.
+    let talents = Talents::parse(&meta("talents")?, usize::MAX);
+    let save = Save::from_marks(marks, loadout, talents);
     Ok(Db::assemble(units, blacklisted, cursed, noun_mods, save, GamePaths::none()))
 }
 
@@ -271,6 +273,7 @@ mod tests {
         assert_eq!(read.len(), db.len());
         assert_eq!(read.blacklisted, db.blacklisted);
         assert_eq!(read.save.loadout, db.save.loadout);
+        assert_eq!(read.save.talents, db.save.talents);
         for ((_, was), (_, is)) in db.iter().zip(read.iter()) {
             assert_eq!(shown(&db, was), shown(&read, is));
         }

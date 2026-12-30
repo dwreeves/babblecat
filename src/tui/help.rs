@@ -65,7 +65,7 @@ fn overview() -> Vec<Line<'static>> {
         heading("Numbers"),
         entry("Orange", "better than the standard building"),
         entry("Red", "worse"),
-        entry("", "all before talents"),
+        entry("", "talents count in what is shown, never in a search"),
         Line::default(),
         heading("Your save"),
         entry("\u{2665}", "favorite"),
@@ -91,7 +91,7 @@ fn overview() -> Vec<Line<'static>> {
 }
 
 /// The keys, and for those that do one thing, the thing: a click on the row does it too.
-const KEYS: [(&str, &str, Option<Action>); 9] = [
+const KEYS: [(&str, &str, Option<Action>); 10] = [
     ("Enter", "build the selected word", Some(Action::Build)),
     ("^Z", "undo", Some(Action::Undo)),
     ("^S", "rack mode, and back", Some(Action::ToggleSplit)),
@@ -99,6 +99,7 @@ const KEYS: [(&str, &str, Option<Action>); 9] = [
     ("^R", "advanced search", Some(Action::Open(Popup::Search))),
     ("^K", "sort", Some(Action::Open(Popup::View))),
     ("^D", "loadout", Some(Action::Open(Popup::Loadout))),
+    ("^Y", "talents", Some(Action::Talents)),
     ("^T", "used words", Some(Action::Open(Popup::Used))),
     ("^O", "options", Some(Action::Open(Popup::Options))),
 ];
@@ -109,6 +110,8 @@ fn navigation() -> Vec<(Line<'static>, Option<Action>)> {
     lines.extend(KEYS.map(|(key, means, action)| (entry(key, means), action)));
     lines.extend(
         [
+            entry("^B", "grid or table, in loadout and used words"),
+            entry("Tab", "in loadout: loadout or talents; in search: unit or level"),
             entry("^Q", "quit"),
             Line::default(),
             heading("Moving"),
@@ -161,7 +164,7 @@ fn search(stat_columns: &str) -> Vec<Line<'static>> {
 }
 
 fn about() -> Vec<Line<'static>> {
-    vec![text("Slopped up by Daniel Reeves with Claude Code. Please use responsibly.")]
+    vec![text("Slopped up by Daniel Reeves with Claude Code. Please use responsibly and with some shame.")]
 }
 
 impl App {
@@ -185,18 +188,9 @@ impl App {
         let area = f.area();
         let inner = self.modal(f, " Help ".into(), 96, area.height.saturating_sub(2).min(40));
         self.scrolls.add(inner, Pane::HelpModal);
-        // The tabs stay put above the text: the one showing is the one not dimmed.
-        let mut x = inner.x + 1;
-        let mut tabs = vec![Span::raw(" ")];
-        for &tab in Tab::ALL {
-            let name = tab.label();
-            tabs.push(Span::styled(name, if tab == self.help_tab { Style::new() } else { dim() }));
-            tabs.push(Span::raw("   "));
-            let w = cells(name.len());
-            self.hits.add(Rect::new(x, inner.y, w, 1).intersection(inner), Action::HelpTab(tab));
-            x += w + 3;
-        }
-        f.render_widget(Paragraph::new(Line::from(tabs)), Rect { height: 1, ..inner }.intersection(inner));
+        // The tabs stay put above the text.
+        let tabs = Tab::ALL.iter().map(|&tab| (tab.label(), tab == self.help_tab, Action::HelpTab(tab)));
+        self.tabs(f, inner, &tabs.collect::<Vec<_>>());
 
         let page = Rect { y: inner.y + 2, height: inner.height.saturating_sub(4), ..inner };
         let width = usize::from(page.width.max(1));

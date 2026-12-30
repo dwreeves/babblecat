@@ -10,7 +10,6 @@ expression: shown
 └───│ · known                                                                                          │SOUP  HRV ♥●⭑  +50% ore, HARVEST 1 (-1),││───┘
  Lev│                                                                                                  │FIRE  TWR      +50% DMG 21, Burn Aura 3 ││
  Kin│                                                                                                  │STONE TWR  ●⭒  +50% HP 180, ARMOR 4, ATK││
- Loa│                                                                                                  │                                        ││
  Use│                                                                                                  │                                        ││
 ┌ Wo│                                                                                                  │                                        ││───┐
 │Wor│                                                                                                  │                                        ││   │
@@ -19,13 +18,14 @@ expression: shown
 │SOU│                                                                                                  │                                        ││   │
 │NEW│                                                                                                  │                                        ││   │
 │   │                                                                                                  │                                        ││   │
+│   │                                                                                                  │                                        ││   │
 │   │                                                                                                  └────────────────────────────────────────┘│   │
 │   │                                                                                                  ┌ Rack splits ↗ ─────────────────────────┐│   │
 │   │                                                                                                  │  Words                  Pts Twr Hrv Mod││   │
 │   │                                                                                                  │⭑ SOUP FRY NEW !♥⭑        21   0   1   2││   │
-│   │                                                                                                  │                                        ││   │
 │   │                                                                                                  │                                        ││───┘
 │   │                                                                                                  │                                        ││───┐
+│   │                                                                                                  │                                        ││   │
 │   │                                                                                                  │                                        ││   │
 │   │                                                                                                  │                                        ││   │
 │   │                                                                                                  │                                        ││   │

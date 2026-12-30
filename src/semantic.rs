@@ -65,9 +65,52 @@ fn find_asset<'a>(data: &'a [u8], name: &str, magic: Option<&[u8]>) -> Option<&'
     })
 }
 
+/// The similarity of two vectors. Ranking spends all its time here.
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 #[inline]
 fn dot(a: &[i8], b: &[i8]) -> i32 {
     a.iter().zip(b).map(|(&x, &y)| i32::from(i16::from(x) * i16::from(y))).sum()
+}
+
+/// The same for a page, sixteen dimensions at a time: left to itself the
+/// compiler takes four, and a page has one thread to do it all on.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn dot(a: &[i8], b: &[i8]) -> i32 {
+    use std::arch::wasm32::{
+        i8x16, i16x8_extmul_high_i8x16, i16x8_extmul_low_i8x16, i32x4_add, i32x4_extadd_pairwise_i16x8,
+        i32x4_extract_lane, i32x4_splat, v128,
+    };
+    fn lanes(&[a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]: &[i8; 16]) -> v128 {
+        i8x16(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)
+    }
+    let ((a_blocks, a_rest), (b_blocks, b_rest)) = (a.as_chunks::<16>(), b.as_chunks::<16>());
+    let mut sums = i32x4_splat(0);
+    for (x, y) in a_blocks.iter().zip(b_blocks) {
+        let (x, y) = (lanes(x), lanes(y));
+        // The product of two bytes fits sixteen bits, and the sum of two of those thirty-two.
+        sums = i32x4_add(sums, i32x4_extadd_pairwise_i16x8(i16x8_extmul_low_i8x16(x, y)));
+        sums = i32x4_add(sums, i32x4_extadd_pairwise_i16x8(i16x8_extmul_high_i8x16(x, y)));
+    }
+    let blocks = i32x4_extract_lane::<0>(sums)
+        + i32x4_extract_lane::<1>(sums)
+        + i32x4_extract_lane::<2>(sums)
+        + i32x4_extract_lane::<3>(sums);
+    let rest: i32 = a_rest.iter().zip(b_rest).map(|(&x, &y)| i32::from(i16::from(x) * i16::from(y))).sum();
+    blocks + rest
+}
+
+/// How near `to` is to each of `vectors`, which lie one after another with
+/// `dims` (never zero) to a vector.
+///
+/// Everything that ranks goes through here, and is meant to. A page's engine
+/// brings a function up to speed only between calls, so the work has to be in
+/// one that is called often; and its build folds a function with one caller
+/// back into it, so this one has several.
+#[inline(never)]
+fn nearness(vectors: &[i8], dims: usize, to: &[i8], out: &mut Vec<i32>) {
+    out.clear();
+    out.extend(vectors.chunks_exact(dims).map(|vector| dot(vector, to)));
 }
 
 /// The two kinds of modifier. Each is ranked only against its own kind.
@@ -101,16 +144,26 @@ impl<T> PerKind<T> {
     }
 }
 
+/// The modifiers of one kind that a building's are ranked among.
+#[derive(Default)]
+struct Candidates {
+    /// Their rows of the set, ascending.
+    rows: Vec<usize>,
+    /// Their vectors over again, one after another: a ranking reads them all,
+    /// and reads them fastest side by side.
+    vectors: Vec<i8>,
+}
+
 /// A set of word vectors, quantized to a byte a dimension.
 struct VectorSet {
     words: Vec<String>,
     /// Every word's vector, one after another.
     vectors: Vec<i8>,
+    /// Never zero.
     dims: usize,
     /// Word -> its row.
     index: HashMap<String, usize>,
-    /// The rows a building's modifiers are ranked among, ascending.
-    candidates: PerKind<Vec<usize>>,
+    candidates: PerKind<Candidates>,
 }
 
 impl VectorSet {
@@ -125,7 +178,7 @@ impl VectorSet {
             _ => return None,
         };
         let count = reader.len()?;
-        let dims = reader.len()?;
+        let dims = reader.len().filter(|&dims| dims > 0)?;
         let mut words = Vec::with_capacity(count);
         let mut flags = Vec::with_capacity(count);
         let mut vectors = Vec::with_capacity(count.checked_mul(dims)?);
@@ -136,13 +189,15 @@ impl VectorSet {
             vectors.extend(reader.bytes(dims)?.iter().map(|b| b.cast_signed()));
         }
         let index = words.iter().enumerate().map(|(row, word)| (word.clone(), row)).collect();
-        let candidates_of = |kind: Kind| -> Vec<usize> {
+        let vector = |row: usize| vectors.get(row * dims..(row + 1) * dims).unwrap_or_default();
+        let candidates_of = |kind: Kind| -> Candidates {
             let of_kind = |&(_, word): &(usize, &String)| db.get(word).is_some_and(|(_, u)| u.kind() == kind);
             let all: Vec<usize> = words.iter().enumerate().filter(of_kind).map(|(row, _)| row).collect();
             // The low flag bit marks the modifiers the game ranks; without any, it ranks them all.
             let flagged: Vec<usize> =
                 all.iter().copied().filter(|&row| flags.get(row).is_some_and(|f| f & 1 != 0)).collect();
-            if flagged.is_empty() { all } else { flagged }
+            let rows = if flagged.is_empty() { all } else { flagged };
+            Candidates { vectors: rows.iter().flat_map(|&row| vector(row)).copied().collect(), rows }
         };
         let candidates =
             PerKind { quality: candidates_of(Kind::Quality), action: candidates_of(Kind::Action) };
@@ -153,21 +208,30 @@ impl VectorSet {
         self.vectors.get(row * self.dims..(row + 1) * self.dims).unwrap_or_default()
     }
 
+    /// How near each candidate of a kind is to a host's vector, in the candidates' order.
+    fn similarities(&self, host: &[i8], kind: ModKind, out: &mut Vec<i32>) {
+        nearness(&self.candidates.get(kind).vectors, self.dims, host, out);
+    }
+
     /// The `n` best candidate rows for a host, best first. Ties go to the earlier row.
     fn top(&self, host: usize, kind: ModKind, n: usize) -> Vec<usize> {
-        let h = self.vector(host);
-        let mut sims: Vec<(i32, usize)> =
-            self.candidates.get(kind).iter().map(|&row| (dot(self.vector(row), h), row)).collect();
-        sims.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        sims.truncate(n);
+        let mut near = Vec::new();
+        self.similarities(self.vector(host), kind, &mut near);
+        let rows = self.candidates.get(kind).rows.iter().copied();
+        let mut sims: Vec<(i32, usize)> = near.into_iter().zip(rows).collect();
+        let best_first = |a: &(i32, usize), b: &(i32, usize)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+        // Only the best are put in order: the rest are merely set aside.
+        if sims.len() > n {
+            sims.select_nth_unstable_by(n, best_first);
+            sims.truncate(n);
+        }
+        sims.sort_unstable_by(best_first);
         sims.into_iter().map(|(_, row)| row).collect()
     }
 
     /// Similarity of the `n`th best candidate for a host: the bar a modifier must reach.
     fn threshold(&self, host: usize, kind: ModKind, n: usize, buf: &mut Vec<i32>) -> i32 {
-        let h = self.vector(host);
-        buf.clear();
-        buf.extend(self.candidates.get(kind).iter().map(|&row| dot(self.vector(row), h)));
+        self.similarities(self.vector(host), kind, buf);
         if buf.is_empty() {
             return NO_BAR;
         }
@@ -175,15 +239,12 @@ impl VectorSet {
         *buf.select_nth_unstable_by(k, |a, b| b.cmp(a)).1
     }
 
-    /// 1-based rank of modifier row `modifier` among a host's candidates.
-    fn rank(&self, host: usize, modifier: usize, kind: ModKind) -> usize {
-        let h = self.vector(host);
-        let similarity = dot(self.vector(modifier), h);
-        let ahead = |&&row: &&usize| {
-            let d = dot(self.vector(row), h);
-            d > similarity || (d == similarity && row < modifier)
-        };
-        1 + self.candidates.get(kind).iter().filter(ahead).count()
+    /// 1-based rank among a host's candidates of the one at `place` of them,
+    /// whose similarity to the host is `similarity`.
+    fn rank(&self, host: usize, kind: ModKind, place: usize, similarity: i32, buf: &mut Vec<i32>) -> usize {
+        self.similarities(self.vector(host), kind, buf);
+        let ahead = |&(at, &near): &(usize, &i32)| near > similarity || (near == similarity && at < place);
+        1 + buf.iter().enumerate().filter(ahead).count()
     }
 }
 
@@ -382,8 +443,8 @@ impl Semantic {
             "{} words x {} dims, {} + {} candidate mods, bare set {}, {} hand-written hosts",
             self.main.words.len(),
             self.main.dims,
-            self.main.candidates.quality.len(),
-            self.main.candidates.action.len(),
+            self.main.candidates.quality.rows.len(),
+            self.main.candidates.action.rows.len(),
             self.bare.as_ref().map_or(0, |b| b.words.len()),
             self.pairs.len()
         )
@@ -539,20 +600,25 @@ impl Semantic {
         // The hosts of one vector set whose bar the modifier reaches, by row.
         let scan = |set: &VectorSet, bars: &[PerKind<i32>], n: usize| -> Vec<(usize, f32)> {
             let Some(&row) = set.index.get(&modifier) else { return Vec::new() };
-            if set.candidates.get(kind).binary_search(&row).is_err() {
-                return Vec::new();
-            }
-            let vector = set.vector(row);
-            bars.par_iter()
+            // Where the modifier is among the candidates, if it is one of them.
+            let Ok(place) = set.candidates.get(kind).rows.binary_search(&row) else { return Vec::new() };
+            // How near it is to every word: its buildings are among those whose bar it reaches.
+            let mut near = Vec::new();
+            nearness(&set.vectors, set.dims, set.vector(row), &mut near);
+            let reached: Vec<(usize, i32)> = near
+                .into_iter()
+                .zip(bars)
                 .enumerate()
-                .filter_map(|(host, bar)| {
-                    let bar = *bar.get(kind);
-                    if bar == NO_BAR || dot(set.vector(host), vector) < bar {
-                        return None;
-                    }
-                    let fraction = fraction_for_rank(set.rank(host, row, kind), n);
-                    (fraction > 0.0).then_some((host, fraction))
+                .filter(|(_, (similarity, bar))| *bar.get(kind) != NO_BAR && similarity >= bar.get(kind))
+                .map(|(host, (similarity, _))| (host, similarity))
+                .collect();
+            // Where it ranks among each one's candidates is the costly part.
+            reached
+                .par_iter()
+                .map_init(Vec::new, |buf, &(host, similarity)| {
+                    (host, fraction_for_rank(set.rank(host, kind, place, similarity, buf), n))
                 })
+                .filter(|&(_, fraction)| fraction > 0.0)
                 .collect()
         };
         let mut put = |word: &str, fraction: f32| {

@@ -3,7 +3,7 @@
 
 use super::partners::{Fit, PartnerData, Status};
 use super::theme::{self, accent, dim, kind_color, lacking, marks, pct, styled};
-use crate::data::{Db, LetterCounts, UnitId};
+use crate::data::{Boost, Db, LetterCounts, UnitId};
 use crate::level::Level;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
@@ -33,6 +33,8 @@ pub(super) struct WordTable<'a> {
     pub(super) held: Option<&'a [UnitId]>,
     /// When the table fills a modal: the modal's frame, where its arrows then go.
     pub(super) frame: Option<Rect>,
+    /// What the talents add to the stats told.
+    pub(super) boost: Boost,
 }
 
 /// The columns, in the order they are shown.
@@ -132,6 +134,7 @@ impl<'a> WordTable<'a> {
             level: None,
             held: None,
             frame: None,
+            boost: Boost::default(),
         }
     }
 
@@ -219,7 +222,11 @@ impl<'a> WordTable<'a> {
                 Col::Word => {
                     let barred = self.level.is_some_and(|level| !level.starters.allow(&u.word));
                     let word = spelled(&u.word, rack);
-                    Cell::from(if barred { word.style(theme::barred()) } else { word })
+                    // Struck out as far as the word goes, not the cell.
+                    let style = if barred { theme::barred() } else { Style::new() };
+                    Cell::from(Line::from(
+                        word.spans.into_iter().map(|span| span.patch_style(style)).collect::<Vec<_>>(),
+                    ))
                 }
                 Col::Kind => colored(Cell::from(u.kind().short()), Style::new().fg(kind_color(u.kind()))),
                 Col::Marks => Cell::from(marks(db.save.marks(&u.word), !off)),
@@ -248,7 +255,7 @@ impl<'a> WordTable<'a> {
                     let fits = self.built_fits.is_some_and(|fits| fits.contains_key(&id));
                     colored(Cell::from(if fits { "  \u{2b51}" } else { "" }), accent())
                 }
-                Col::Stats => Cell::from(styled(&u.summary(), !off)),
+                Col::Stats => Cell::from(styled(&u.summary_with(&self.boost), !off)),
             };
             let cells: Vec<Cell> = cols.iter().map(|&(col, _)| cell(col)).collect();
             let mut style = if off { dim() } else { Style::new() };

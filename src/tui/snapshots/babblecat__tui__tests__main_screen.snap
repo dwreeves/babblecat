@@ -10,7 +10,6 @@ expression: screen(&mut app)
 └─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  Level: none
  Kind: all   Sort: rating   Search: none   Matches: 4
- Loadout (0/5):
  Used (0):
 ┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ↗ ───────────────────────────────────────────────────────────┐
 │Word                     Pts Rating Stats                                   ││SOUP (harvester)                                        ████████      │
@@ -23,7 +22,7 @@ expression: screen(&mut app)
 │                                                                            ││SPECIAL:  Multi-Harvest 1.54                          ▓▓▓▓▓▓▓▓        │
 │                                                                            ││♥ favorite  ● unlocked  ⭑ mastered                                    │
 │                                                                            ││                                                                      │
-│                                                                            ││ Level                                                                │
+│                                                                            ││ Level   Talents on                                                   │
 │                                                                            │└───────────────────────────────── ▼ ──────────────────────────────────┘
 │                                                                            │┌ Semantic Bonuses  Splits ↗ ──────────────────────────────────────────┐
 │                                                                            ││Word                     Pts Rating Bonus Status     Stats            │
@@ -31,6 +30,7 @@ expression: screen(&mut app)
 │                                                                            ││NEW              MOD  ·    6   10.5  +50% playable   +.2 Atk Spd      │
 │                                                                            ││BURN             MOD       6   12.0  +50% unplayable +4 Burn Aura     │
 │                                                                            ││HOT              MOD       6   10.5  +50% unplayable +3.8 Burn Aura   │
+│                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │

@@ -2,6 +2,7 @@
 //! These only describe a search; `store` turns them into SQL.
 
 use crate::data::{Kind, LetterCounts};
+use crate::level::{Faction, Mod, Tier};
 #[cfg(feature = "native")]
 use clap::ValueEnum;
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,6 +154,9 @@ pub(crate) enum Tick {
     Kind(WordKind),
     Harvests(Resource),
     Status(Status),
+    /// Of the level a word makes.
+    Tier(Tier),
+    Faction(Faction),
 }
 
 impl Tick {
@@ -161,6 +165,8 @@ impl Tick {
             Tick::Kind(kind) => kind.name(),
             Tick::Harvests(resource) => resource.name(),
             Tick::Status(status) => status.name(),
+            Tick::Tier(tier) => tier.name(),
+            Tick::Faction(faction) => faction.name(),
         }
     }
 }
@@ -316,6 +322,18 @@ pub(crate) struct Unique {
     pub(crate) mod_len: bool,
 }
 
+/// What a search asks of the level a word makes. Asking anything leaves only words that make one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LevelSearch {
+    /// Difficulties it must be one of (true), or must not be (false).
+    pub(crate) tiers: BTreeMap<Tier, bool>,
+    pub(crate) factions: BTreeMap<Faction, bool>,
+    /// Modifiers it must have, or must not.
+    pub(crate) mods: BTreeMap<Mod, bool>,
+    /// The letter its starting buildings must start with, lowercase.
+    pub(crate) starts: Option<u8>,
+}
+
 /// The advanced search: everything a level rule can ask for, and more.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Search {
@@ -343,6 +361,7 @@ pub(crate) struct Search {
     pub(crate) harvests: Vec<Resource>,
     /// Stats the word must have, by column name.
     pub(crate) stats: Vec<String>,
+    pub(crate) level: LevelSearch,
 }
 
 impl Search {
@@ -360,6 +379,8 @@ impl Search {
             Tick::Harvests(resource) if self.harvests.contains(&resource) => Some(true),
             Tick::Harvests(resource) => self.harvests_not.contains(&resource).then_some(false),
             Tick::Status(status) => self.status.get(&status).copied(),
+            Tick::Tier(tier) => self.level.tiers.get(&tier).copied(),
+            Tick::Faction(faction) => self.level.factions.get(&faction).copied(),
         };
         must.into()
     }
@@ -389,6 +410,18 @@ impl Search {
                 match state.must() {
                     Some(must) => self.status.insert(status, must),
                     None => self.status.remove(&status),
+                };
+            }
+            Tick::Tier(tier) => {
+                match state.must() {
+                    Some(must) => self.level.tiers.insert(tier, must),
+                    None => self.level.tiers.remove(&tier),
+                };
+            }
+            Tick::Faction(faction) => {
+                match state.must() {
+                    Some(must) => self.level.factions.insert(faction, must),
+                    None => self.level.factions.remove(&faction),
                 };
             }
         }

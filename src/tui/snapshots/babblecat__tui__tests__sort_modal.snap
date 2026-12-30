@@ -10,23 +10,22 @@ expression: screen(&mut app)
 └─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  Level: none
  Kind: all   Sort: rating   Search: none   Matches: 20
- Loadout (0/5):
  Used (0):
 ┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ↗ ───────────────────────────────────────────────────────────┐
 │Word                     Pts Rating Stats                                   ││DRILLABILITIES (tower)                                ██████████      │
-│DRILLABILITIES   TWR      17   38.0 HP 140, AR┌ Sort ────────────────────────────────────────────────┐                            ▓▓▓▓████▓▓████    │
-│BANANA           TWR       8   17.0 DMG 13 (-2│ Sort by                                              │                              ▓▓████▓▓▓▓████  │
-│FARM             HRV       9   15.0 wood, HARV│ (o) rating                                           │                              ▓▓████  ▓▓████  │
-│RETAIN           MOD       6   15.0 x1.2 HP   │ ( ) points                                           │                              ▓▓████  ▓▓████  │
-│RETINA           TWR       6   15.0 DMG 14 (-1│ ( ) length                                           │                              ▓▓████  ████    │
-│AXE              TWR      10   14.5 DMG 19, Pi│ ( ) a-z                                              │                              ██████████      │
-│FRY              MOD ♥·    9   13.5 +19 Dmg   │                                                      │                            ▓▓▓▓▓▓▓▓▓▓        │
-│FARE             HRV       7   13.0 wood      │ [ ] Only words with a bonus                          │                                              │
-│FINE             MOD       7   13.0 +5 Pierce │                                                      │                                              │
+│DRILLABILITIES   TWR      17   38.0 HP 140, ARMOR 6                         ││HP:      140                                        ▓▓▓▓████▓▓████    │
+│BANANA           TWR       8   17.0 DMG 13 (-2┌ Sort ────────────────────────────────────────────────┐                              ▓▓████▓▓▓▓████  │
+│FARM             HRV       9   15.0 wood, HARV│ Sort by                                              │                              ▓▓████  ▓▓████  │
+│RETAIN           MOD       6   15.0 x1.2 HP   │ (o) rating                                           │                              ▓▓████  ▓▓████  │
+│RETINA           TWR       6   15.0 DMG 14 (-1│ ( ) points                                           │                              ▓▓████  ████    │
+│AXE              TWR      10   14.5 DMG 19, Pi│ ( ) length                                           │                              ██████████      │
+│FRY              MOD ♥·    9   13.5 +19 Dmg   │ ( ) a-z                                              │                            ▓▓▓▓▓▓▓▓▓▓        │
+│FARE             HRV       7   13.0 wood      │                                                      │                                              │
+│FINE             MOD       7   13.0 +5 Pierce │ [ ] Only words with a bonus                          │                                              │
 │FIRE             TWR       7   13.0 DMG 21, Bu│                                                      │                                              │
-│FORE             TWR       7   13.0 RANGE 6.32│  Close Esc                                           │───────── ▼ ──────────────────────────────────┘
-│STONE            TWR  ●⭒   5   12.5 HP 180, AR└──────────────────────────────────────────────────────┘s ↗ ──────────────────────────────────────────┐
-│BURN             MOD       6   12.0 +4 Burn Aura                            ││Word                     Pts Rating Bonus Status     Stats            │
+│FORE             TWR       7   13.0 RANGE 6.32│                                                      │───────── ▼ ──────────────────────────────────┘
+│STONE            TWR  ●⭒   5   12.5 HP 180, AR│  Close Esc                                           │s ↗ ──────────────────────────────────────────┐
+│BURN             MOD       6   12.0 +4 Burn Au└──────────────────────────────────────────────────────┘ Pts Rating Bonus Status     Stats            │
 │MINE             HRV       6   12.0 ore+crystal, INTERVAL 2s, RANGE 4.4     ││                                                                      │
 │SOUP             HRV ♥●⭑   6   12.0 ore, HARVEST 1 (-1), Multi-Harvest 1.54 ││                                                                      │
 │DIRE             MOD       5   11.0 +30 Dmg                                 ││                                                                      │
@@ -34,6 +33,7 @@ expression: screen(&mut app)
 │NEW              MOD  ·    6   10.5 +.2 Atk Spd                             ││                                                                      │
 │OLD              MOD       4    8.5 x.9 Dmg, +1 Range                       ││                                                                      │
 │TIN              TWR       3    7.5 ARMOR 3                                 ││                                                                      │
+│                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 └────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘

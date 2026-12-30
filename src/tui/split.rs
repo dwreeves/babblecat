@@ -17,6 +17,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use std::collections::HashMap;
 
+/// The rows of one page, each with its place among them all: only these are
+/// copied to be drawn, however many there are.
+pub(super) fn page_of(rows: &[Split], offset: usize, page: usize) -> Vec<(usize, Split)> {
+    rows.iter().enumerate().skip(offset).take(page).map(|(n, row)| (n, row.clone())).collect()
+}
+
 /// The state of rack mode.
 #[derive(Default)]
 pub(super) struct SplitView {
@@ -26,8 +32,6 @@ pub(super) struct SplitView {
     pub(super) rows: Vec<Split>,
     /// The search gave up before it had seen every split.
     pub(super) cut: bool,
-    /// The mods with a bonus on each building looked up so far.
-    mods: HashMap<UnitId, HashMap<UnitId, f32>>,
     /// The row the Details pane last showed.
     shown: Option<usize>,
     /// Word mode: what the box under Details shows of the selected word, its
@@ -244,7 +248,6 @@ impl App {
     /// The semantic bonuses a split would bring: between its own mods and
     /// buildings, and with what is already built.
     fn split_bonuses(&mut self, words: &[UnitId]) -> Vec<Bonus> {
-        let Some(sem) = self.index.sem.clone() else { return Vec::new() };
         let mut bonuses = Vec::new();
         for &word in words {
             let is_mod = self.db[word].kind().is_mod();
@@ -255,8 +258,7 @@ impl App {
             if is_mod {
                 continue;
             }
-            let db = &self.db;
-            let mods = self.split.mods.entry(word).or_insert_with(|| sem.mods_for(db, &db[word].word));
+            let Some(mods) = self.index.partners(&self.db, word) else { continue };
             for &modifier in words {
                 if let Some(&fraction) = mods.get(&modifier) {
                     bonuses.push(Bonus { modifier, building: word, fraction });
@@ -345,8 +347,7 @@ impl App {
         self.list.offset = scrolled(self.list.offset, self.list.selected, self.list.page);
         let below = self.list.offset + self.list.page < self.split.rows.len();
         theme::scroll_marks(f, area, self.list.offset > 0, below);
-        let visible: Vec<(usize, Split)> =
-            self.split.rows.iter().cloned().enumerate().skip(self.list.offset).take(self.list.page).collect();
+        let visible = page_of(&self.split.rows, self.list.offset, self.list.page);
         for (n, row) in self.split_table(f, inner, &visible, Some(self.list.selected)) {
             self.hits.add(row, Action::SelectRow(n));
         }
@@ -401,17 +402,12 @@ impl App {
             f.render_widget(Paragraph::new(message).style(dim()), inner);
             return;
         }
-        let rows = self.split.beside.as_ref().map_or_default(|beside| beside.rows.clone());
+        let rows = self.split.beside.as_ref().map_or_default(|beside| beside.rows.as_slice());
         let page = usize::from(inner.height.saturating_sub(1)).max(1);
-        self.split.beside_offset = self.split.beside_offset.min(rows.len().saturating_sub(page));
-        theme::scroll_marks(
-            f,
-            area,
-            self.split.beside_offset > 0,
-            self.split.beside_offset + page < rows.len(),
-        );
-        let visible: Vec<(usize, Split)> =
-            rows.into_iter().enumerate().skip(self.split.beside_offset).take(page).collect();
+        let offset = self.split.beside_offset.min(rows.len().saturating_sub(page));
+        theme::scroll_marks(f, area, offset > 0, offset + page < rows.len());
+        let visible = page_of(rows, offset, page);
+        self.split.beside_offset = offset;
         // A row opens its split.
         for (n, row) in self.split_table(f, inner, &visible, None) {
             self.hits.add(row, Action::Rack(Rows::Side, n));

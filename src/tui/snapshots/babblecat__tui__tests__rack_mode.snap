@@ -10,7 +10,6 @@ expression: shown
 └──────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  Level: none
  Kind: all   Sort: total points   Search: none   Matches: 2
- Loadout (0/5):
  Used (0):
 ┌ Rack splits ───────────────────────────────────────────────────────────────┐┌ Details ─────────────────────────────────────────────────────────────┐
 │  Words            Pts Twr Hrv Mod Left   Stats                             ││3 words   Points: 21   Left: X                                        │
@@ -36,5 +35,6 @@ expression: shown
 │                                                                            ││NEW (mod)                                                             │
 │                                                                            ││+.2 Atk Spd                                                           │
 │                                                                            ││· known                                                               │
+│                                                                            ││SEMANTIC BONUSES: SOUP (+50%)                                         │
 └────────────────────────────────────────────────────────────────────────────┘└───────────────────────────────── ▼ ──────────────────────────────────┘
                                   Enter build   ^S word mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit

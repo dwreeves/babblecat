@@ -8,7 +8,7 @@
 use super::draw::Button;
 use super::layout::scrolled;
 use super::partners::Partners;
-use super::split::Beside;
+use super::split::{Beside, page_of};
 use super::table::WordTable;
 use super::theme::{self, dim};
 use super::{Action, App, Pane, Popup, Step};
@@ -70,6 +70,7 @@ struct Entry {
     cursor: usize,
 }
 
+#[derive(Default)]
 pub(super) struct WordModal {
     /// What it has shown since it opened, oldest first, and which of them it shows now.
     history: Vec<Entry>,
@@ -86,18 +87,6 @@ pub(super) struct WordModal {
 }
 
 impl WordModal {
-    fn new() -> WordModal {
-        WordModal {
-            history: Vec::new(),
-            at: 0,
-            partners: None,
-            splits: None,
-            bonuses: 0,
-            splits_offset: 0,
-            offset: 0,
-        }
-    }
-
     fn shown(&self) -> Option<&Shown> {
         self.history.get(self.at).map(|entry| &entry.item)
     }
@@ -187,7 +176,7 @@ impl App {
         if self.popup != Some(Popup::Word) {
             self.word = None;
         }
-        self.word.get_or_insert_with(WordModal::new).remember(item);
+        self.word.get_or_insert_default().remember(item);
         // Opened from the used words or the loadout, it closes back onto them.
         match self.popup {
             Some(from @ (Popup::Used | Popup::Loadout)) => self.back.push(from),
@@ -386,7 +375,7 @@ impl App {
     ) -> (usize, usize) {
         let found = self.word.as_ref().and_then(|word| word.splits.as_ref());
         let (rows, total, cut) =
-            found.map_or((Vec::new(), 0, false), |found| (found.rows.clone(), found.total, found.cut));
+            found.map_or((&[][..], 0, false), |found| (found.rows.as_slice(), found.total, found.cut));
         if rows.is_empty() {
             let message = if self.rack().is_none() { "Rack is empty." } else { "No splits." };
             f.render_widget(Paragraph::new(message).style(dim()), inner);
@@ -406,7 +395,7 @@ impl App {
         } else {
             theme::scroll_marks(f, theme::around(inner), above, below);
         }
-        let visible: Vec<(usize, Split)> = rows.into_iter().enumerate().skip(offset).take(page).collect();
+        let visible = page_of(rows, offset, page);
         for (n, row) in self.split_table(f, inner, &visible, cursor) {
             self.hits.add(row, Action::Rack(Rows::Modal, n));
         }
@@ -480,6 +469,7 @@ fn partner_table(
         partners: Some(d),
         need: app.rack(),
         frame: selected.map(|_| area),
+        boost: app.boost(),
         ..WordTable::new(&d.order)
     };
     let shown = table.render(&app.db, f, inner);

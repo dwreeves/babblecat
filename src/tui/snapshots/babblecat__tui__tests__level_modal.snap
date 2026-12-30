@@ -6,35 +6,35 @@ expression: shown
    Rack     ┌ Level ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
             │┌──────────────────────────────────────┐                                                                                    │
 ┌ Off by ─┐┌││DRILLABILITIES                        │  Loadout (0/5):                                                                    │───────────┐
-│         │││└──────────────────────────────────────┘                                                                                    │           │
+│         │││└──────────────────────────────────────┘  Talents: none                                                                     │           │
 └─────────┘└│ ▀██▀█▄  ▀██▀▀█▄  ▀██▀   ▀██▀    ▀██▀     ▄██▄   ▀██▀▀█▄  ▀██▀   ▀██▀     ▀██▀   █▀██▀█   ▀██▀   ▀██▀▀▀█ ▄█▀▀█▄             │───────────┘
  Level: none│  ██  ██  ██▄▄█▀   ██     ██      ██     ██  ██   ██▄▄█▀   ██     ██       ██      ██      ██     ██▄█   ▀██▄               │
  Kind: all  │  ██ ▄█▀  ██ ▀█▄   ██     ██  ▄█  ██  ▄█ ██▀▀██   ██  ██   ██     ██  ▄█   ██      ██      ██     ██ ▀ ▄ ▄▄ ▀██             │
- Loadout (0/│ ▀▀▀▀▀   ▀▀▀  ▀▀  ▀▀▀▀   ▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀ ▀▀  ▀▀  ▀▀▀▀▀▀   ▀▀▀▀   ▀▀▀▀▀▀▀  ▀▀▀▀    ▀▀▀▀    ▀▀▀▀   ▀▀▀▀▀▀▀  ▀▀▀▀              │
- Used (0):  │ Level Preview                                                                                                              │
-┌ Words ────│ Difficulty: Abyssal | Waves: 14 | Faction: Symbols                                                                         │───────────┐
-│Word       │                                                                                                                            │█████      │
-│DRILLABILIT│ Level Mods:                                                                                                                │█▓▓████    │
-│BANANA     │ ■ Starting towers can only hold one mod                                                                                    │█▓▓▓▓████  │
-│FARM       │ ■ Your starting buildings must begin and end with the same letter                                                          │█  ▓▓████  │
-│RETAIN     │ ■ Words must end with a vowel                                                                                              │█  ▓▓████  │
-│RETINA     │ ■ Your towers have 1 base range                                                                                            │█  ████    │
-│AXE        │                                                                                                                            │█████      │
-│FRY        │ ┌──────────────────────────────────────────────────────────────────────┐                                                   │▓▓▓        │
-│FARE       │ │Unlocks this building:                              ██████████        │                                                   │           │
-│FINE       │ │DRILLABILITIES (tower)                            ▓▓▓▓████▓▓████      │                                                   │           │
-│FIRE       │ │HP:      140                                        ▓▓████▓▓▓▓████    │                                                   │           │
-│FORE       │ │ARMOR:   6                                          ▓▓████  ▓▓████    │                                                   │───────────┘
-│STONE      │ │DMG:     15                                         ▓▓████  ▓▓████    │                                                   │───────────┐
-│BURN       │ │ATK SPD: 2 (1/sec)                                  ▓▓████  ████      │                                                   │           │
-│MINE       │ │RANGE:   5.32                                       ██████████        │                                                   │           │
-│SOUP       │ │                                                  ▓▓▓▓▓▓▓▓▓▓          │                                                   │           │
-│DIRE       │ │                                                                      │                                                   │           │
-│HOT        │ └──────────────────────────────────────────────────────────────────────┘                                                   │           │
-│NEW        │                                                                                                                            │           │
+ Used (0):  │ ▀▀▀▀▀   ▀▀▀  ▀▀  ▀▀▀▀   ▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀ ▀▀  ▀▀  ▀▀▀▀▀▀   ▀▀▀▀   ▀▀▀▀▀▀▀  ▀▀▀▀    ▀▀▀▀    ▀▀▀▀   ▀▀▀▀▀▀▀  ▀▀▀▀              │
+┌ Words ────│ Level Preview                                                                                                              │───────────┐
+│Word       │ Difficulty: Abyssal | Waves: 14 | Faction: Symbols                                                                         │█████      │
+│DRILLABILIT│                                                                                                                            │█▓▓████    │
+│BANANA     │ Level Mods:                                                                                                                │█▓▓▓▓████  │
+│FARM       │ ■ Starting towers can only hold one mod                                                                                    │█  ▓▓████  │
+│RETAIN     │ ■ Your starting buildings must begin and end with the same letter                                                          │█  ▓▓████  │
+│RETINA     │ ■ Words must end with a vowel                                                                                              │█  ████    │
+│AXE        │ ■ Your towers have 1 base range                                                                                            │█████      │
+│FRY        │                                                                                                                            │▓▓▓        │
+│FARE       │ ┌──────────────────────────────────────────────────────────────────────┐                                                   │           │
+│FINE       │ │Unlocks this building:                              ██████████        │                                                   │           │
+│FIRE       │ │DRILLABILITIES (tower)                            ▓▓▓▓████▓▓████      │                                                   │           │
+│FORE       │ │HP:      140                                        ▓▓████▓▓▓▓████    │                                                   │───────────┘
+│STONE      │ │ARMOR:   6                                          ▓▓████  ▓▓████    │                                                   │───────────┐
+│BURN       │ │DMG:     15                                         ▓▓████  ▓▓████    │                                                   │           │
+│MINE       │ │ATK SPD: 2 (1/sec)                                  ▓▓████  ████      │                                                   │           │
+│SOUP       │ │RANGE:   5.32                                       ██████████        │                                                   │           │
+│DIRE       │ │                                                  ▓▓▓▓▓▓▓▓▓▓          │                                                   │           │
+│HOT        │ │                                                                      │                                                   │           │
+│NEW        │ └──────────────────────────────────────────────────────────────────────┘                                                   │           │
 │OLD        │                                                                                                                            │           │
 │TIN        │                                                                                                                            │           │
 │           │                                                                                                                            │           │
-│           │  Load Enter   Clear level ^X   Loadout ^D   Close Esc                                                                      │           │
+│           │                                                                                                                            │           │
+│           │  Load Enter   Clear level ^X   Loadout ^D   Talents ^Y   Close Esc                                                         │           │
 └───────────└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘───────────┘
                                   Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit

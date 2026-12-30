@@ -27,7 +27,7 @@ pub(super) struct TierSpec {
 }
 
 impl Tier {
-    pub(super) const ALL: [Tier; 8] = [
+    pub(crate) const ALL: [Tier; 8] = [
         Tier::VeryEasy,
         Tier::Easy,
         Tier::Normal,
@@ -90,7 +90,7 @@ impl fmt::Display for Tier {
 }
 
 /// The enemies a level sends.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Faction {
     Chess,
     Poker,
@@ -100,7 +100,7 @@ pub(crate) enum Faction {
 
 impl Faction {
     /// In the order the game numbers them.
-    pub(super) const ALL: [Faction; 4] = [Faction::Chess, Faction::Poker, Faction::Symbols, Faction::Math];
+    pub(crate) const ALL: [Faction; 4] = [Faction::Chess, Faction::Poker, Faction::Symbols, Faction::Math];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -119,8 +119,8 @@ impl fmt::Display for Faction {
 }
 
 /// A level modifier (the game's `LevelMod`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Mod {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Mod {
     MoreBasics,
     MoreElites,
     Faster,
@@ -194,6 +194,56 @@ pub(super) enum Mod {
 }
 
 impl Mod {
+    /// Every modifier a level can have: those of the starting buildings first.
+    pub(crate) fn all() -> Vec<Mod> {
+        let mut all: Vec<Mod> = LOADOUT_MODS.iter().map(|spec| spec.id).collect();
+        all.push(Mod::StarterModCap);
+        for spec in ALL_MODS {
+            if !all.contains(&spec.id) {
+                all.push(spec.id);
+            }
+        }
+        all
+    }
+
+    /// Its name in the `level_mods` column: `starters_first_letter`, say.
+    pub(crate) fn key(self) -> String {
+        let mut key = String::new();
+        for c in format!("{self:?}").chars() {
+            if c.is_ascii_uppercase() && !key.is_empty() {
+                key.push('_');
+            }
+            key.push(c.to_ascii_lowercase());
+        }
+        key
+    }
+
+    /// What it does, in the game's words, less whatever the roll decides.
+    pub(crate) fn label(self) -> String {
+        let rolled = match self {
+            Mod::MoreBasics => "more basic spawns",
+            Mod::MoreElites => "more elite spawns",
+            Mod::Faster => "enemies faster",
+            Mod::LessResources => "fewer resources per node",
+            Mod::TougherElites => "tougher elites & minibosses",
+            Mod::TougherBosses => "tougher bosses",
+            Mod::ArmorPerRound => "more enemy armor, scaling per wave",
+            Mod::HealPerTick => "enemies heal, scaling per wave",
+            Mod::LetterCurse => "some drawn tiles become one letter",
+            Mod::MinWordLen => "only longer words allowed",
+            Mod::MinScrabble => "words must total more letter points",
+            Mod::ValuableLetter => "words need a valuable letter",
+            Mod::RequiredLetter => "every word you make must include one letter",
+            Mod::StartersFirstLetter => "your starting buildings must start with one letter",
+            _ => "",
+        };
+        match self.fixed_text() {
+            Some(text) => text.to_string(),
+            None if rolled.is_empty() => self.key().replace('_', " "),
+            None => rolled.to_string(),
+        }
+    }
+
     /// The description of a modifier that always reads the same. `None` for
     /// the ones whose wording depends on the roll.
     pub(super) fn fixed_text(self) -> Option<&'static str> {

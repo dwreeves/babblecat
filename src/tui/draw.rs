@@ -159,9 +159,8 @@ impl App {
         // Too narrow for two panes side by side: a phone held upright, say.
         let narrow = f.area().width < NARROW;
         // The rack has a row of tiles to itself where there is the width for it.
-        let [inputs, level, status, loadout, used, body, footer] = Layout::vertical([
+        let [inputs, level, status, used, body, footer] = Layout::vertical([
             Constraint::Length(if narrow || self.rack_look.tile().is_none() { 3 } else { 6 }),
-            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -173,9 +172,6 @@ impl App {
         self.draw_inputs(f, inputs);
         self.draw_level_line(f, level);
         self.draw_status(f, status);
-        let spans = self.loadout_spans(self.level.as_ref());
-        f.render_widget(Paragraph::new(Line::from(spans)), loadout);
-        self.hits.add(loadout, Action::Open(Popup::Loadout));
         self.draw_used_line(f, used);
         let across = if narrow { Direction::Vertical } else { Direction::Horizontal };
         let [list, right] =
@@ -202,6 +198,9 @@ impl App {
             Some(Popup::Loadout) => self.draw_loadout(f),
             Some(Popup::Word) => self.draw_word_modal(f),
             Some(Popup::Help) => self.draw_help(f),
+        }
+        if self.confirm_level.is_some() {
+            self.draw_confirm_level(f);
         }
         if self.confirm_quit {
             self.draw_confirm_quit(f);
@@ -439,6 +438,21 @@ impl App {
         spans
     }
 
+    /// The talents picked, in a line.
+    pub(super) fn talent_spans(&self) -> Vec<Span<'static>> {
+        let mut spans = vec![Span::styled(" Talents: ", dim())];
+        let style = if self.talents_on { Style::new() } else { dim() };
+        spans.extend(
+            self.talents.picked().flat_map(|talent| [Span::styled(talent.name, style), Span::raw("  ")]),
+        );
+        if spans.len() == 1 {
+            spans.push(Span::styled("none", dim()));
+        } else if !self.talents_on {
+            spans.push(Span::styled("off", dim()));
+        }
+        spans
+    }
+
     fn draw_used_line(&mut self, f: &mut Frame, area: Rect) {
         self.hits.add(area, Action::Open(Popup::Used));
         let mut spans = vec![Span::styled(format!(" Used ({}): ", self.built.used.len()), dim())];
@@ -462,6 +476,7 @@ impl App {
             selected: Some(self.list.selected),
             need: self.rack().filter(|_| self.allowance() > 0),
             built_fits: (!self.built.best.is_empty()).then_some(&self.built.fits),
+            boost: self.boost(),
             ..WordTable::new(&self.list.ids)
         };
         let shown = table.render(&self.db, f, inner);
@@ -491,7 +506,12 @@ impl App {
         self.detail.offset = offset;
         f.render_widget(block, area);
         theme::scroll_marks(f, area, offset > 0, more);
-        self.buttons(f, below, &[Button::new("Level", "", Action::LevelOf(id))]);
+        let talents = if self.talents_on { "Talents on" } else { "Talents off" };
+        self.buttons(
+            f,
+            below,
+            &[Button::new("Level", "", Action::LevelOf(id)), Button::new(talents, "", Action::ToggleTalents)],
+        );
         // The word itself opens its modal.
         if offset == 0 {
             let width = cells(self.unit(id).word.len());
@@ -508,7 +528,7 @@ impl App {
             Span::styled(u.word.to_uppercase(), Style::new().fg(ORANGE).add_modifier(Modifier::BOLD)),
             Span::styled(format!(" ({})", u.kind().label()), dim()),
         ])];
-        lines.extend(u.card().iter().map(|l| styled(l, true)));
+        lines.extend(u.card_with(&self.boost()).iter().map(|l| styled(l, true)));
         lines.extend(marks_line(self.db.save.marks(&u.word)));
         if self.db.cursed.contains(&u.word) {
             lines.push(Line::styled("CURSED", Style::new().fg(Color::Magenta)));
@@ -545,7 +565,8 @@ impl App {
         }
         // What mastery changes: the rows that differ without it, or would with it.
         if let Some(other) = self.db.other(id) {
-            let (now, then) = (u.card(), other.unit().card());
+            let boost = self.boost();
+            let (now, then) = (u.card_with(&boost), other.unit().card_with(&boost));
             let changed: Vec<Line> = now
                 .iter()
                 .zip(&then)
@@ -635,7 +656,13 @@ impl App {
         };
         f.render_widget(block, area);
         let offset = self.bonus_box_offset.min(d.order.len().saturating_sub(WordTable::page(inner)));
-        let table = WordTable { offset, partners: Some(d), need: self.rack(), ..WordTable::new(&d.order) };
+        let table = WordTable {
+            offset,
+            partners: Some(d),
+            need: self.rack(),
+            boost: self.boost(),
+            ..WordTable::new(&d.order)
+        };
         let shown = table.render(&self.db, f, inner);
         // A partner opens its own modal.
         let words: Vec<(UnitId, Rect)> =

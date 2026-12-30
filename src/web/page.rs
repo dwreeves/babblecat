@@ -79,11 +79,14 @@ impl Engine for Duck {
         if rows.is_empty() {
             return Ok(());
         }
-        // Numbers only, so they can go in as they are.
+        // Numbers only, so they can go in as they are: each list as one text
+        // for the engine to part, which it does far sooner than it reads a
+        // list of thousands written out as SQL.
         let ids: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
         let fractions: Vec<String> = rows.iter().map(|(_, fraction)| format!("{fraction:?}")).collect();
         exec(&format!(
-            "INSERT INTO partners SELECT {owner}, unnest([{}]::UINTEGER[]), unnest([{}]::DOUBLE[])",
+            "INSERT INTO partners SELECT {owner}, \
+             unnest(string_split('{}', ',')::UINTEGER[]), unnest(string_split('{}', ',')::DOUBLE[])",
             ids.join(","),
             fractions.join(",")
         ))
@@ -123,6 +126,21 @@ fn status(text: &str) {
     }
 }
 
+/// Where the page keeps the options between visits.
+const OPTIONS: &str = "babblecat.options";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+/// Keeps the options for the next visit, if any has changed.
+fn keep_options(app: &mut Hosted) {
+    if let (Some(kept), Some(storage)) = (app.take_options(), storage()) {
+        // A page that may not keep them has them for this visit only.
+        drop(storage.set_item(OPTIONS, &kept));
+    }
+}
+
 /// Everything the browser is made of, loaded.
 async fn load() -> Result<Hosted> {
     status("Loading the words...");
@@ -140,7 +158,11 @@ async fn load() -> Result<Hosted> {
     let thresholds = site::asset(&Duck, site::THRESHOLDS)?;
     done().map_err(js)?;
     let store = Store::over(&db, Box::new(Duck))?;
-    Ok(Hosted::new(db, store, sem, &thresholds))
+    let mut hosted = Hosted::new(db, store, sem, &thresholds);
+    if let Some(kept) = storage().and_then(|storage| storage.get_item(OPTIONS).ok().flatten()) {
+        hosted.set_options(&kept);
+    }
+    Ok(hosted)
 }
 
 /// A key of the page's as the browser hears of keys; `None` for one that is not its to take.
@@ -208,6 +230,33 @@ struct Finger {
     x: f64,
     y: f64,
     dragged: bool,
+}
+
+/// What the page has heard since it last drew a frame. Nothing is drawn
+/// until something has happened: an idle page costs nothing.
+#[derive(Clone, Default)]
+struct Heard {
+    /// Something happened that a new frame may show.
+    changed: Rc<Cell<bool>>,
+    /// When a key or the mouse last did something, in milliseconds.
+    at: Rc<Cell<f64>>,
+}
+
+impl Heard {
+    /// How long the keys must have paused before the semantic bonuses of the
+    /// word the cursor has come to are worked out, in milliseconds: long
+    /// enough that a key held down, or a word being typed, never waits on them.
+    const PAUSE: f64 = 100.0;
+
+    /// A key or the mouse did something.
+    fn input(&self) {
+        self.changed.set(true);
+        self.at.set(js_sys::Date::now());
+    }
+
+    fn paused(&self) -> bool {
+        js_sys::Date::now() - self.at.get() >= Heard::PAUSE
+    }
 }
 
 /// How far a finger may stray, in pixels, and still have tapped.
@@ -426,16 +475,19 @@ async fn run() -> Result<()> {
     let fits = Rc::new(Cell::new(fitting().context("the page's type could not be measured")?));
     let inner = DomBackend::new().map_err(|e| anyhow!("{e}"))?;
     let mut terminal = Terminal::new(Grid { inner, size: Rc::clone(&fits) }).map_err(|e| anyhow!("{e}"))?;
-    let resized = Rc::clone(&fits);
+    let heard = Heard::default();
+    heard.changed.set(true);
+    let (resized, redraw) = (Rc::clone(&fits), Rc::clone(&heard.changed));
     listen("resize", true, move |_: web_sys::Event| {
         if let Some(size) = fitting() {
             resized.set(size);
         }
+        redraw.set(true);
     })?;
     // The size of the last frame drawn: what the mouse is measured against.
     let size = Rc::new(Cell::new((0u16, 0u16)));
 
-    let keys = Rc::clone(&app);
+    let (keys, pressed) = (Rc::clone(&app), heard.clone());
     listen("keydown", false, move |event: web_sys::KeyboardEvent| {
         if typed_into_box(&event) {
             return;
@@ -443,6 +495,8 @@ async fn run() -> Result<()> {
         let Some(key) = key_of(&event) else { return };
         event.prevent_default();
         keys.borrow_mut().key(key);
+        keep_options(&mut keys.borrow_mut());
+        pressed.input();
         if let (Some(text), Some(window)) = (super::take_copied(), web_sys::window()) {
             // If the page may not write to the clipboard there is nothing more to do.
             drop(window.navigator().clipboard().write_text(&text));
@@ -453,6 +507,7 @@ async fn run() -> Result<()> {
     let finger: Rc<Cell<Option<Finger>>> = Rc::new(Cell::new(None));
     for name in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
         let (mice, size, finger) = (Rc::clone(&app), Rc::clone(&size), Rc::clone(&finger));
+        let pointed = heard.clone();
         listen(name, true, move |event: web_sys::PointerEvent| {
             // The keyboard's button is the page's own.
             let target = event.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
@@ -461,7 +516,11 @@ async fn run() -> Result<()> {
             }
             let (x, y) = (f64::from(event.client_x()), f64::from(event.client_y()));
             let send = |kind, (column, row)| {
-                mice.borrow_mut().mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+                let event = MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+                if mice.borrow_mut().mouse(event) {
+                    pointed.input();
+                }
+                keep_options(&mut mice.borrow_mut());
             };
             if event.pointer_type() != "touch" {
                 let kind = match event.type_().as_str() {
@@ -502,13 +561,14 @@ async fn run() -> Result<()> {
     // A phone's keyboard types into the page's hidden box, and only the box
     // can say what: its keys have no names. It is kept holding one mark, so
     // that a backspace too leaves a trace.
-    let typed = Rc::clone(&app);
+    let (typed, tapped) = (Rc::clone(&app), heard.clone());
     listen("input", true, move |event: web_sys::Event| {
         let Some(keys) = event.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else {
             return;
         };
         let value = keys.value();
         keys.set_value(HELD);
+        tapped.input();
         let mut app = typed.borrow_mut();
         match value.strip_prefix(HELD) {
             Some(text) => {
@@ -524,7 +584,7 @@ async fn run() -> Result<()> {
             keys.set_value(HELD);
         }
     })?;
-    let (wheels, wheel_size) = (Rc::clone(&app), Rc::clone(&size));
+    let (wheels, wheel_size, turned) = (Rc::clone(&app), Rc::clone(&size), heard.clone());
     listen("wheel", false, move |event: web_sys::WheelEvent| {
         let at = cell_at(f64::from(event.client_x()), f64::from(event.client_y()), wheel_size.get());
         let Some((column, row)) = at else { return };
@@ -538,13 +598,21 @@ async fn run() -> Result<()> {
             (false, _, false) => MouseEventKind::ScrollDown,
         };
         wheels.borrow_mut().mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+        turned.input();
     })?;
 
     every_frame(move || {
+        let mut app = app.borrow_mut();
+        // A frame is drawn when something has happened, or when the keys have
+        // paused and something was waiting for that.
+        let paused = heard.paused();
+        if !heard.changed.replace(false) && !(paused && app.behind()) {
+            return;
+        }
         let drawn = terminal.draw(|f| {
             let area = f.area();
             size.set((area.width, area.height));
-            app.borrow_mut().draw(f);
+            app.draw(f, paused);
             paint(f.buffer_mut());
         });
         if let Err(e) = drawn {

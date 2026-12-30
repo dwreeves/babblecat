@@ -1,12 +1,20 @@
 //! The semantic data and its reverse index, which is built in the background.
 
-#[cfg(any(test, feature = "native"))]
-use crate::data::Db;
+use crate::data::{Db, UnitId};
 use crate::semantic::{Progress, Semantic, Thresholds};
 use anyhow::Result;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 #[cfg(feature = "native")]
 use std::thread::JoinHandle;
+
+/// A word's semantic bonus partners, each with its fraction of the full bonus.
+pub(super) type Fractions = Rc<HashMap<UnitId, f32>>;
+
+/// How many partners are kept, over all the words they were found for, before
+/// they are let go and found again as they are asked for.
+const MOST_KEPT: usize = 1_000_000;
 
 pub(super) struct SemanticIndex {
     /// `None` when the semantic data couldn't be loaded; `error` says why.
@@ -17,6 +25,11 @@ pub(super) struct SemanticIndex {
     progress: Arc<Progress>,
     /// What `progress` counts up to.
     work: usize,
+    /// The partners found so far, by word: a modifier's buildings take a
+    /// while to find, and the same words are asked after again and again.
+    found: HashMap<UnitId, Fractions>,
+    /// How many partners `found` holds in all.
+    kept: usize,
     #[cfg(feature = "native")]
     worker: Option<JoinHandle<()>>,
 }
@@ -33,9 +46,34 @@ impl SemanticIndex {
             error,
             thresholds: Arc::new(OnceLock::new()),
             progress: Arc::new(Progress::default()),
+            found: HashMap::new(),
+            kept: 0,
             #[cfg(feature = "native")]
             worker: None,
         }
+    }
+
+    /// The partners of a word: the modifiers with a bonus on a building, or
+    /// the buildings a modifier has one on. `None` without semantic data, and
+    /// for a modifier while the index it needs is still being built.
+    pub(super) fn partners(&mut self, db: &Db, id: UnitId) -> Option<Fractions> {
+        if let Some(found) = self.found.get(&id) {
+            return Some(Rc::clone(found));
+        }
+        let (sem, unit) = (self.sem.as_ref()?, &db[id]);
+        let partners = if unit.kind().is_mod() {
+            sem.hosts_for(db, self.thresholds.get()?, &unit.word)
+        } else {
+            sem.mods_for(db, &unit.word)
+        };
+        if self.kept + partners.len() > MOST_KEPT {
+            self.found.clear();
+            self.kept = 0;
+        }
+        self.kept += partners.len();
+        let partners = Rc::new(partners);
+        self.found.insert(id, Rc::clone(&partners));
+        Some(partners)
     }
 
     /// Takes thresholds worked out beforehand, where there is no thread to build them on.

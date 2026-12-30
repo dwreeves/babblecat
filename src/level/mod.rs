@@ -11,11 +11,11 @@ mod mods;
 mod random;
 
 pub(crate) use mastery::{Goal, GoalKind, MASTERED, Mastery};
-pub(crate) use mods::{Faction, Tier};
+pub(crate) use mods::{Faction, Mod, Tier};
 
 use crate::data::capitalized;
 use crate::filter::{Double, Edge, Rules, Unique};
-use mods::{ALL_MODS, LOADOUT_MODS, Mod, Spec};
+use mods::{ALL_MODS, LOADOUT_MODS, Spec};
 use random::{NetRandom, rng, stable_seed};
 
 /// Unity's `Mathf.RoundToInt`: halves round to the even neighbour.
@@ -43,6 +43,21 @@ pub(crate) struct Level {
     pub(crate) unique: Unique,
     /// What the level asks of the buildings brought into it.
     pub(crate) starters: Starters,
+    /// The stats the level cuts to 1 on every building's base.
+    pub(crate) ones: Ones,
+    /// The modifiers it rolled.
+    pub(crate) mods: Vec<Mod>,
+}
+
+/// The base stats a level cuts to 1: a word keeps only what it has over the standard building.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Ones {
+    /// Of every building.
+    pub(crate) health: bool,
+    /// Of towers.
+    pub(crate) damage: bool,
+    /// Of towers.
+    pub(crate) range: bool,
 }
 
 /// A level's restrictions on starting buildings (the game's `StarterWordAllowed`).
@@ -60,6 +75,11 @@ pub(crate) struct Starters {
 }
 
 impl Starters {
+    /// The letter the starting buildings must start with, in uppercase.
+    pub(crate) fn first_letter(&self) -> Option<u8> {
+        self.first_letter
+    }
+
     /// Whether `word` may start the level.
     pub(crate) fn allow(&self, word: &str) -> bool {
         let word = word.to_ascii_uppercase();
@@ -207,6 +227,9 @@ impl Level {
             Mod::StartersDoubleLetter => self.starters.double_letter = true,
             Mod::StartersMaxLen6 => self.starters.max_len = 6,
             Mod::StartersUniqueLetters => self.starters.unique_letters = true,
+            Mod::Hp1Buildings => self.ones.health = true,
+            Mod::Dmg1Towers => self.ones.damage = true,
+            Mod::Range1Towers => self.ones.range = true,
             _ => {}
         }
     }
@@ -219,6 +242,7 @@ impl Level {
         let roll = 0.75f32 + rng.next_double() as f32 * 0.5;
         let coin = tier >= Tier::Nightmare && rng.next(2) == 0;
         let x = intensity * roll;
+        self.mods.push(id);
         if let Some(text) = id.fixed_text() {
             self.restrict(id);
             self.describe(text);
@@ -297,6 +321,8 @@ impl Level {
             rules: Rules::default(),
             unique: Unique::default(),
             starters: Starters::default(),
+            ones: Ones::default(),
+            mods: Vec::new(),
             word,
         };
         let mut random = rng(seed, 0x02C7_B93A);

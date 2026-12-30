@@ -209,7 +209,7 @@ fn partners_of_a_building() {
 #[test]
 fn partners_a_level_forbids() {
     let mut app = fixture_app();
-    app.load_level("drillabilities");
+    app.load_level("drillabilities", false);
     type_text(&mut app, "minefry");
     select(&mut app, "mine");
     app.update_partners();
@@ -367,7 +367,7 @@ fn used_words_modal() {
     assert_eq!(app.built.used, [soup]);
     click(&mut app, "Close Esc");
     // A level starts with nothing built.
-    app.load_level("banana");
+    app.load_level("banana", false);
     assert!(app.built.used.is_empty() && app.undo.is_empty());
     ctrl(&mut app, 't');
     type_text(&mut app, "soup");
@@ -379,7 +379,7 @@ fn used_words_modal() {
 #[test]
 fn loadout() {
     let mut app = fixture_app();
-    assert!(screen(&mut app).contains("Loadout (0/5):"));
+    assert!(!screen(&mut app).contains("Loadout"));
     ctrl(&mut app, 'd');
     assert_eq!(app.popup, Some(Popup::Loadout));
     // What is typed narrows the list to pick from: only buildings, and of
@@ -392,7 +392,8 @@ fn loadout() {
     }
     let (soup, stone) = (id_of(&app, "soup"), id_of(&app, "stone"));
     assert_eq!(app.built.loadout, [soup, stone]);
-    assert!(app.built.used.is_empty());
+    // Used words that are only the loadout follow it.
+    assert_eq!(app.built.used, [soup, stone]);
     // Enter on one already in takes it out again; a click does the same.
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.built.loadout, [soup]);
@@ -405,14 +406,34 @@ fn loadout() {
     ctrl(&mut app, 'u');
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.popup, None);
-    assert!(screen(&mut app).contains("Loadout (2/5): SOUP  STONE"));
-    // It gives bonuses like anything built, and outlasts a change of level.
+    assert!(screen(&mut app).contains("Used (2): SOUP  STONE"));
+    // It gives bonuses like anything built, and starts the next level.
     assert!(!app.built.best.is_empty());
     type_text(&mut app, "fry");
     select(&mut app, "fry");
     press(&mut app, KeyCode::Enter);
-    app.load_level("banana");
-    assert_eq!((app.built.loadout.len(), app.built.used.len()), (2, 0));
+    assert_eq!(app.built.used.len(), 3);
+    // More is in use than the loadout: a level asks before it clears that.
+    let load = |app: &mut App, answer: KeyCode| {
+        ctrl(app, 'l');
+        ctrl(app, 'u');
+        type_text(app, "banana");
+        press(app, KeyCode::Enter);
+        assert!(screen(app).contains("Clear used words?"));
+        press(app, answer);
+    };
+    load(&mut app, KeyCode::Esc);
+    assert_eq!((app.level.is_some(), app.popup, app.built.used.len()), (false, Some(Popup::Level), 3));
+    press(&mut app, KeyCode::Esc);
+    load(&mut app, KeyCode::Char('k'));
+    assert_eq!((app.level.is_some(), app.popup, app.built.used.len()), (true, None, 3));
+    load(&mut app, KeyCode::Enter);
+    assert_eq!((app.built.loadout.len(), app.built.used.clone()), (2, app.starting(app.level.as_ref())));
+    // Nothing but the loadout in use: no question.
+    ctrl(&mut app, 'l');
+    ctrl(&mut app, 'x');
+    assert_eq!((app.level.is_some(), app.popup, app.confirm_level.is_some()), (false, None, false));
+    app.load_level("banana", false);
 
     // From the level's modal, and back to it.
     ctrl(&mut app, 'l');
@@ -555,7 +576,7 @@ fn help_scrolls() {
     press(&mut app, KeyCode::Right);
     assert!(screen(&mut app).contains("Stat columns"));
     click(&mut app, "About");
-    assert!(screen(&mut app).contains("Please use responsibly."));
+    assert!(screen(&mut app).contains("Please use responsibly"));
     // A row of Navigation does what its key does.
     click(&mut app, "Navigation");
     click(&mut app, "used words");
@@ -873,6 +894,11 @@ fn grid_pages() {
     assert_eq!(app.used_modal.cursor, 9);
     with(&mut app, KeyCode::Left, KeyModifiers::ALT);
     assert_eq!(app.used_modal.cursor, 5);
+    // Option with left or right as Ghostty sends it: Alt with B or F.
+    with(&mut app, KeyCode::Char('b'), KeyModifiers::ALT);
+    assert_eq!((app.used_modal.cursor, app.used_modal.input.as_str()), (1, ""));
+    with(&mut app, KeyCode::Char('f'), KeyModifiers::ALT);
+    assert_eq!(app.used_modal.cursor, 5);
     with(&mut app, KeyCode::Left, KeyModifiers::SUPER);
     assert_eq!(app.used_modal.cursor, 1);
     // Squeezed, the details narrow before they go, and the box to type in makes way for them.
@@ -1065,14 +1091,14 @@ fn advanced_search_by_keyboard() {
         press(&mut app, KeyCode::Up);
     }
     assert_eq!(app.form.cursor, search::SPLIT_ROWS);
-    for _ in search::SPLIT_ROWS..search::SEARCH_ROWS {
+    for _ in search::SPLIT_ROWS..search::SEARCH_ROWS - search::LEVEL_ROWS {
         press(&mut app, KeyCode::Down);
     }
     press(&mut app, KeyCode::Char(' '));
     assert_eq!(app.search.stats, app.store.search_stats.iter().take(1).cloned().collect::<Vec<_>>());
     press(&mut app, KeyCode::Left);
     press(&mut app, KeyCode::Up);
-    assert_eq!(app.form.cursor, search::SEARCH_ROWS - 1);
+    assert_eq!(app.form.cursor, search::SEARCH_ROWS - search::LEVEL_ROWS - 1);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.popup, None);
 }
@@ -1081,7 +1107,7 @@ fn advanced_search_by_keyboard() {
 #[test]
 fn advanced_search_under_a_level() {
     let mut app = fixture_app();
-    app.load_level("drillabilities");
+    app.load_level("drillabilities", false);
     app.search = Search { rules: Rules { min_len: 5, ..Rules::default() }, ..Search::default() };
     app.refresh();
     assert!(
@@ -1204,10 +1230,16 @@ fn game_level_preview() {
         assert!(shown.contains(text), "{text}\n{shown}");
     }
     press(&mut app, KeyCode::Enter);
+    // The save's loadout may not all be let in: go on without what isn't.
+    if app.confirm_level.is_some() {
+        assert!(screen(&mut app).contains("Loadout affected by mods"));
+        press(&mut app, KeyCode::Enter);
+    }
+    assert!(app.level.is_some() && app.untouched());
     assert!(listed(&app).iter().all(|word| word.ends_with(['a', 'e', 'i', 'o', 'u', 'y'])));
 
     // One letter short of FINASTERIDE.
-    app.load_level("");
+    app.load_level("", false);
     type_text(&mut app, "finastride");
     assert!(!listed(&app).contains(&"finasteride"));
     click(&mut app, "Off by");
@@ -1953,4 +1985,127 @@ fn mastery_in_details() {
     assert!(!after.contains("DMG:"), "{shown}");
     // Nothing for a word that can't be mastered.
     assert!(!details("fry").contains("MASTERY:"));
+}
+
+#[test]
+fn talents() {
+    let mut app = fixture_app();
+    let soup = id_of(&app, "soup");
+    let plain = app.unit(soup).card();
+    ctrl(&mut app, 'y');
+    assert_eq!((app.popup, app.loadout_tab), (Some(Popup::Loadout), loadout::Tab::Talents));
+    // Nothing is picked where no save says so. Right picks the row's first, down the next row.
+    assert_eq!(app.talents, crate::data::Talents::default());
+    press(&mut app, KeyCode::Right);
+    let shown = screen(&mut app);
+    assert!(shown.contains("(o) ANGRY") && shown.contains("+10% damage on all towers"), "{shown}");
+    for _ in 0..7 {
+        press(&mut app, KeyCode::Down);
+    }
+    click(&mut app, "VISIONARY");
+    assert_eq!((app.talents.picks[0], app.talents.picks[7]), (Some(0), Some(1)));
+    // More range on every building, until the talents are turned off.
+    let card = |app: &App| app.unit(soup).card_with(&app.boost());
+    assert_ne!(card(&app), plain);
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.talents_on && card(&app) == plain);
+    press(&mut app, KeyCode::Enter);
+    ctrl(&mut app, 'x');
+    assert_eq!(app.talents, crate::data::Talents::default());
+    // Tab is the loadout again, where ^B swaps tiles for a table, and that is kept.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!((app.loadout_tab, app.grid, app.take_options()), (loadout::Tab::Loadout, true, None));
+    ctrl(&mut app, 'b');
+    let kept = app.take_options().unwrap();
+    assert!(!app.grid && app.take_options().is_none());
+    let mut next = fixture_app();
+    next.set_options(&kept);
+    assert!(!next.grid && next.grid_used);
+    next.set_options("not options");
+    assert!(!next.grid);
+}
+
+#[test]
+fn a_level_that_bars_the_loadout() {
+    let mut app = fixture_app();
+    let (soup, stone, fry) = (id_of(&app, "soup"), id_of(&app, "stone"), id_of(&app, "fry"));
+    app.edit_loadout(|loadout| loadout.extend([soup, stone]));
+    assert_eq!((app.built.used.clone(), app.untouched()), (vec![soup, stone], true));
+    // A level that won't let all of it start.
+    let levels = ('a'..='z').flat_map(|a| ('a'..='z').map(move |b| format!("zyzzyvaquizzically{a}{b}")));
+    let word = levels.into_iter().find(|word| app.starting(Some(&Level::of(word))).len() < 2).unwrap();
+    app.built.used.push(fry);
+    assert!(!app.untouched());
+    app.ask_level(&word);
+    assert!(screen(&mut app).contains("Loadout affected by mods"));
+    // Back: nothing loaded.
+    press(&mut app, KeyCode::Esc);
+    assert!(app.level.is_none() && app.confirm_level.is_none());
+    // Going on asks of the used words next, and brings only what may start.
+    app.ask_level(&word);
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("Clear used words?"));
+    press(&mut app, KeyCode::Enter);
+    let starting = app.starting(app.level.as_ref());
+    assert!(app.level.is_some() && starting.len() < 2);
+    assert_eq!((app.built.used.clone(), app.built.loadout.len()), (starting, 2));
+}
+
+#[test]
+fn a_level_with_bases_of_one() {
+    let app = fixture_app();
+    let soup = app.unit(id_of(&app, "soup"));
+    let ones = crate::data::Boost { health_one: true, ..Default::default() };
+    let health =
+        |card: Vec<crate::data::Styled>| card.iter().flatten().map(|p| p.text.clone()).collect::<String>();
+    assert_ne!(health(soup.card_with(&ones)), health(soup.card()));
+}
+
+#[test]
+fn searching_for_levels() {
+    use crate::level::Mod;
+    let mut app = fixture_app();
+    let level_of = |app: &App, word: &str| app.db.level_problem(word).is_none().then(|| Level::of(word));
+    ctrl(&mut app, 'r');
+    press(&mut app, KeyCode::Tab);
+    let shown = screen(&mut app);
+    assert!(shown.contains("Difficulty") && shown.contains("Modifiers"), "{shown}");
+    assert!(shown.contains("your starting buildings must start with one letter"), "{shown}");
+    // A difficulty by its first letter: only the words that make a level of it are left.
+    let tier = Level::of("banana").difficulty;
+    let row = search::SEARCH_ROWS - search::LEVEL_ROWS + usize::from(tier >= crate::level::Tier::VeryHard);
+    app.form.cursor = row;
+    press(&mut app, KeyCode::Char(tier.name().chars().next().unwrap()));
+    let asked = app.search.level.tiers.clone();
+    assert!(asked.values().all(|must| *must) && !asked.is_empty());
+    let words: Vec<String> = listed(&app).into_iter().map(str::to_string).collect();
+    assert!(words.contains(&"banana".to_string()));
+    for word in &words {
+        assert!(asked.contains_key(&level_of(&app, word).unwrap().difficulty), "{word}");
+    }
+    ctrl(&mut app, 'x');
+    // Down from the last field is the modifiers: Space asks for one, again for none of it.
+    app.form.cursor = search::SEARCH_ROWS - 1;
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char(' '));
+    let first = Mod::all()[0];
+    assert_eq!(app.search.level.mods.get(&first), Some(&true));
+    assert!(listed(&app).iter().all(|word| level_of(&app, word).unwrap().mods.contains(&first)));
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.search.level.mods.get(&first), Some(&false));
+    let without = listed(&app).len();
+    assert!(
+        without > 0 && listed(&app).iter().all(|word| !level_of(&app, word).unwrap().mods.contains(&first))
+    );
+    // The letter the starting buildings must start with.
+    ctrl(&mut app, 'x');
+    app.form.cursor = search::SEARCH_ROWS - 1;
+    press(&mut app, KeyCode::Char('b'));
+    assert_eq!(app.search.level.starts, Some(b'b'));
+    assert!(app.search_text().contains("level_starts = 'B'"));
+    press(&mut app, KeyCode::Backspace);
+    assert_eq!(app.search, Search::default());
+    // Tab is the word's side again.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!((app.form.tab, app.form.cursor), (search::Tab::Unit, search::SPLIT_ROWS));
 }

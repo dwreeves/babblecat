@@ -20,7 +20,7 @@
 //! as well.
 
 use crate::data::{Db, UnitId};
-use crate::filter::{Double, Edge, Filter, Rules, Search, Sort, Status, Tri, WordKind};
+use crate::filter::{Double, Edge, Filter, LevelSearch, Rules, Search, Sort, Status, Tri, WordKind};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -60,7 +60,8 @@ pub(crate) const SPELLING_COLUMNS: &str = "word, kind ('tower', 'harvester', 'mo
      vowels (AEIOU), consonants (not AEIOUY), distinct_vowels, distinct_letters, \
      doubled (letters used 2+ times), max_repeat, adjacent_double, cursed, palindrome, \
      favorite, unlocked, known, mastery (from your save), l_a .. l_z (count of each letter), \
-     p_1 p_2 p_3 p_4 p_5 p_8 p_10 (letters worth exactly that), p_ge2 .. p_ge10 (letters worth at least that)";
+     p_1 p_2 p_3 p_4 p_5 p_8 p_10 (letters worth exactly that), p_ge2 .. p_ge10 (letters worth at least that), \
+     level_tier, level_faction, level_starts, level_mods (of the level a building's word makes)";
 
 /// The point values a letter can have.
 const LETTER_VALUES: [u32; 7] = [1, 2, 3, 4, 5, 8, 10];
@@ -321,6 +322,32 @@ impl Conditions {
         }
         for stat in s.stats.iter().filter_map(|name| column(name)) {
             self.push(format!("{stat} > 0"));
+        }
+        self.level(&s.level);
+    }
+
+    /// What the level a word makes must be. A word that makes none has no
+    /// level columns, and passes none of these.
+    fn level(&mut self, l: &LevelSearch) {
+        let tiers = l.tiers.iter().map(|(tier, must)| (tier.name(), *must));
+        let factions = l.factions.iter().map(|(faction, must)| (faction.name(), *must));
+        let asked: [(&str, Vec<(&str, bool)>); 2] =
+            [("level_tier", tiers.collect()), ("level_faction", factions.collect())];
+        for (column, asked) in asked {
+            for (must, test) in [(true, "IN"), (false, "NOT IN")] {
+                let list: Vec<String> =
+                    asked.iter().filter(|(_, m)| *m == must).map(|(name, _)| literal(name)).collect();
+                if !list.is_empty() {
+                    self.push(format!("{column} {test} ({})", list.join(", ")));
+                }
+            }
+        }
+        if let Some(letter) = l.starts {
+            self.push(format!("level_starts = '{}'", char::from(letter.to_ascii_uppercase())));
+        }
+        for (id, must) in &l.mods {
+            let has = format!("contains(level_mods, ' {} ')", id.key());
+            self.push(if *must { has } else { format!("NOT {has}") });
         }
     }
 
