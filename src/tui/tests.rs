@@ -456,6 +456,38 @@ fn loadout() {
     assert!(app.built.loadout.is_empty() && app.built.best.is_empty());
 }
 
+/// The list's cursor is the list's: what a modal does to the loadout or the
+/// used words leaves it on its word. Only a new question takes it to the top.
+#[test]
+fn the_cursor_stays_through_what_modals_do() {
+    let mut app = fixture_app();
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+    }
+    let on = app.selected_id();
+    ctrl(&mut app, 'd');
+    type_text(&mut app, "soup");
+    screen(&mut app);
+    // In, and out again.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.built.loadout, [id_of(&app, "soup")]);
+    assert_eq!((app.list.selected, app.selected_id()), (3, on));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.built.loadout.is_empty());
+    assert_eq!((app.list.selected, app.selected_id()), (3, on));
+    press(&mut app, KeyCode::Esc);
+    // The used words' modal: one added, then all cleared.
+    ctrl(&mut app, 't');
+    type_text(&mut app, "stone");
+    press(&mut app, KeyCode::Enter);
+    ctrl(&mut app, 'x');
+    press(&mut app, KeyCode::Esc);
+    assert_eq!((app.list.selected, app.selected_id()), (3, on));
+    // A new order is a new list.
+    app.perform(Action::SetSort(Sort::Alpha));
+    assert_eq!(app.list.selected, 0);
+}
+
 #[test]
 fn undoing_a_build() {
     let mut app = fixture_app();
@@ -955,6 +987,10 @@ fn narrow_screens_stack_the_panes() {
     assert!(row(" Words ") < row(" Details ") && row(" Details ") < row(" Semantic Bonuses "));
     // Every button is there, on as many lines as they take.
     assert!(shown.contains("^Q quit") && shown.contains("^G help"));
+    // The rack keeps its tiles, skinny ones.
+    type_text(&mut app, "soup");
+    let tiled = screen_sized(&mut app, 68, 50);
+    assert!(tiled.contains("\u{2502}S\u{2502}\u{2502}O\u{2502}"), "{tiled}");
 }
 
 #[test]

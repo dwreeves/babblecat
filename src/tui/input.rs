@@ -443,10 +443,7 @@ impl App {
             _ => {}
         }
         match self.inputs.field_mut().edit(key) {
-            Edit::Changed => {
-                self.stay = None;
-                return self.refresh();
-            }
+            Edit::Changed => return self.refresh(),
             Edit::Moved => return,
             Edit::Ignored => {}
         }
@@ -460,7 +457,6 @@ impl App {
                 self.inputs.missing.clear();
             }
             self.inputs.field_mut().insert(c);
-            self.stay = None;
             self.refresh();
         }
     }

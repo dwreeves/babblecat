@@ -22,7 +22,9 @@
         top: 1em;
         left: 1em;
       }
-      #grid {
+      /* The grid's own: it empties this whenever the window changes, so nothing else lives in it. */
+      #screen {
+        height: 100%;
         cursor: default;
         user-select: none;
       }
@@ -78,13 +80,15 @@
     />
   </head>
   <body>
+    <div id="screen"></div>
     <div id="status">Loading babblecat...</div>
     <input id="keys" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
     <button id="keyboard" type="button" aria-label="Keyboard">&#x2328;</button>
     <script>
       const keys = document.getElementById("keys");
+      const button = document.getElementById("keyboard");
       // The button stays out of the keyboard's way of taking focus back.
-      document.getElementById("keyboard").addEventListener("click", () => {
+      button.addEventListener("click", () => {
         if (document.activeElement === keys) keys.blur();
         else keys.focus();
       });
@@ -94,7 +98,16 @@
       });
       // A phone's keyboard covers the page without resizing it: only this says so.
       if (window.visualViewport) {
-        visualViewport.addEventListener("resize", () => window.dispatchEvent(new Event("resize")));
+        // The button rides above the keyboard, not under it.
+        const lift = () => {
+          const covered = window.innerHeight - visualViewport.height - visualViewport.offsetTop;
+          button.style.bottom = `${Math.max(0, covered) + 8}px`;
+        };
+        visualViewport.addEventListener("scroll", lift);
+        visualViewport.addEventListener("resize", () => {
+          lift();
+          window.dispatchEvent(new Event("resize"));
+        });
       }
     </script>
   </body>

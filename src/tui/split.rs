@@ -5,7 +5,7 @@ use super::glyph::glyph_small;
 use super::layout::{cells, scrolled, wrap_around};
 use super::theme::{self, ORANGE, accent, dim, kind_color, lacking, pane, pct};
 use super::word::{Rows, TableKind};
-use super::{Action, App, MAX_ROWS, Pane, brief};
+use super::{Action, App, MAX_ROWS, Pane};
 use crate::data::{Kind, LetterCounts, UnitId};
 use crate::filter::{Filter, Search, Sort};
 use crate::level::MASTERED;
@@ -200,23 +200,15 @@ impl App {
         Ok(splits(&self.db, &words, &rack, search, sort, &limits, keep))
     }
 
-    /// Splits the rack again and puts the cursor back at the top.
-    pub(super) fn refresh_splits(&mut self) {
-        let found = match self.find_splits(None, MAX_ROWS, None) {
-            Ok(found) => found,
-            Err(e) => {
-                self.list.error = Some(brief(&e));
-                return;
-            }
-        };
+    /// Splits the rack again, for the list.
+    pub(super) fn find_rows(&mut self) -> anyhow::Result<()> {
+        let found = self.find_splits(None, MAX_ROWS, None)?;
         self.split.rows = found.rows;
         self.split.cut = found.cut;
         self.split.shown = None;
         self.list.ids.clear();
         self.list.total = found.total;
-        self.list.error = None;
-        self.list.selected = 0;
-        self.list.offset = 0;
+        Ok(())
     }
 
     /// True when the box of splits that use the selected word is showing and out of date.

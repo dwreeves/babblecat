@@ -158,9 +158,9 @@ impl App {
         }
         // Too narrow for two panes side by side: a phone held upright, say.
         let narrow = f.area().width < NARROW;
-        // The rack has a row of tiles to itself where there is the width for it.
+        // The rack has a row of tiles to itself, however narrow the screen.
         let [inputs, level, status, used, body, footer] = Layout::vertical([
-            Constraint::Length(if narrow || self.rack_look.tile().is_none() { 3 } else { 6 }),
+            Constraint::Length(if self.rack_look.tile().is_none() { 3 } else { 6 }),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -253,7 +253,8 @@ impl App {
     /// The rack as a row of tiles, a letter to each, typed into like any box.
     /// The tiles of the letters the selected word would take have an orange edge.
     fn draw_rack(&mut self, f: &mut Frame, area: Rect, on: bool) {
-        let across = self.rack_look.tile().unwrap_or(3);
+        // Too narrow for wide tiles, they are skinny ones.
+        let across = self.rack_look.tile().filter(|_| area.width >= NARROW).unwrap_or(3);
         let pad = if across >= 5 { " " } else { "" };
         let line = "\u{2500}".repeat(usize::from(across) - 2);
         let room = usize::from(area.width / across).saturating_sub(1).max(1);

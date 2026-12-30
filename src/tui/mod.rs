@@ -32,7 +32,7 @@ use crate::data::{Boost, Communal, Db, Kind, LOADOUT_MAX, LetterCounts, Talents,
 use crate::filter::{self, Filter, Rules, Search, Sort, Unique};
 use crate::level::{Goal, Level, Mastery};
 use crate::semantic::Semantic;
-use crate::split::SplitSort;
+use crate::split::{Split, SplitSearch, SplitSort};
 use crate::store::{PartnerKey, Store};
 use anyhow::Result;
 use field::TextField;
@@ -329,8 +329,37 @@ impl Inputs {
     }
 }
 
+/// What the list is asked for: all that the main screen's own controls say,
+/// and the level. While it is the same the list is the same list, and its
+/// cursor keeps its row whatever else changes; a new one starts from the top.
+#[derive(PartialEq)]
+struct Asked {
+    letters: String,
+    missing: u32,
+    glob: String,
+    condition: String,
+    search: Search,
+    level: Option<String>,
+    mode: Mode,
+}
+
+/// Which list it is, words or splits of the rack, and what is asked of that one alone.
+#[derive(PartialEq)]
+enum Mode {
+    Words { sort: Sort, bonus_only: bool },
+    Splits { sort: SplitSort, search: SplitSearch, locked: Vec<UnitId> },
+}
+
+/// The row the cursor is on, to find again in a list found anew.
+enum Row {
+    Word(UnitId),
+    Split(Split),
+}
+
 /// The word list: what the filters select, and where the cursor is in it.
 struct WordList {
+    /// What it was last found for.
+    asked: Option<Asked>,
     ids: Vec<UnitId>,
     /// How many words match; `ids` holds at most `MAX_ROWS` of them.
     total: usize,
@@ -403,8 +432,6 @@ struct App {
     held: bool,
     /// A search was put off, and is owed.
     stale: bool,
-    /// Where the next search leaves the list's cursor and first row, when not at the top.
-    stay: Option<(usize, usize)>,
     /// Options: how the rack is drawn.
     rack_look: RackLook,
     /// The row of Options the cursor is on.
@@ -497,10 +524,17 @@ impl App {
             grid_used: true,
             held: false,
             stale: false,
-            stay: None,
             rack_look: RackLook::Wide,
             options_cursor: 0,
-            list: WordList { ids: Vec::new(), total: 0, error: None, selected: 0, offset: 0, page: 10 },
+            list: WordList {
+                asked: None,
+                ids: Vec::new(),
+                total: 0,
+                error: None,
+                selected: 0,
+                offset: 0,
+                page: 10,
+            },
             split: split::SplitView::default(),
             detail: Detail::default(),
             partners: None,
@@ -726,41 +760,86 @@ impl App {
         }
     }
 
-    /// Runs the search again and puts the cursor back at the top.
+    /// What the list is asked for now.
+    fn asked(&self) -> Asked {
+        let mode = if self.split.on {
+            Mode::Splits {
+                sort: self.split.sort,
+                search: self.split.search.clone(),
+                locked: self.split.locked.clone(),
+            }
+        } else {
+            Mode::Words { sort: self.sort, bonus_only: self.built.only }
+        };
+        Asked {
+            letters: self.inputs.letters.to_string(),
+            missing: self.allowance(),
+            glob: self.inputs.glob.to_string(),
+            condition: self.inputs.condition.to_string(),
+            search: self.search.clone(),
+            level: self.level.as_ref().map(|level| level.word.clone()),
+            mode,
+        }
+    }
+
+    /// The row the cursor is on.
+    fn selected_row(&self) -> Option<Row> {
+        match self.selected_split() {
+            Some(split) => Some(Row::Split(split.clone())),
+            None => self.selected_id().map(Row::Word),
+        }
+    }
+
+    /// Where a row is in the list.
+    fn position(&self, row: &Row) -> Option<usize> {
+        match row {
+            Row::Word(id) => self.list.ids.iter().position(|listed| listed == id),
+            Row::Split(split) => self.split.rows.iter().position(|listed| listed == split),
+        }
+    }
+
+    /// Runs the search again. Asked what it was before, the list keeps its
+    /// cursor on its row, or where the row was; asked anything new, it starts
+    /// from the top.
     fn refresh(&mut self) {
         if self.held {
             self.stale = true;
             return;
         }
-        let stay = self.stay.take();
-        if self.split.on {
-            return self.refresh_splits();
+        let asked = self.asked();
+        let same = self.list.asked.as_ref() == Some(&asked);
+        let (row, was) = (self.selected_row().filter(|_| same), self.list.selected);
+        let found = if self.split.on { self.find_rows() } else { self.find_words() };
+        if let Err(e) = found {
+            // The list keeps what the last good search found.
+            self.list.error = Some(brief(&e));
+            return;
         }
+        (self.list.error, self.list.asked) = (None, Some(asked));
+        if !same {
+            (self.list.selected, self.list.offset) = (0, 0);
+            return;
+        }
+        let at = row.and_then(|row| self.position(&row)).unwrap_or(was);
+        let to = at.min(self.list_len().saturating_sub(1));
+        // The row stays where it was on the screen.
+        self.list.offset = (self.list.offset + to).saturating_sub(was);
+        self.list.selected = to;
+    }
+
+    /// Finds the words the filters select.
+    fn find_words(&mut self) -> Result<()> {
         self.split.beside = None;
         let filter = self.filter();
         // "Bonus only" narrows the list to the mods with a bonus on something built.
         let bonus_only = self.built.only && !self.built.best.is_empty();
         let key = bonus_only.then_some(PartnerKey::Built(self.built.version));
-        let found = match key {
-            Some(key) => self.store.set_partners(key, &self.built.best),
-            None => Ok(()),
+        if let Some(key) = key {
+            self.store.set_partners(key, &self.built.best)?;
         }
-        .and_then(|()| self.store.search(&self.db, &filter, self.sort, key, MAX_ROWS));
-        match found {
-            Ok(found) => {
-                self.list.ids = found.ids;
-                self.list.total = found.total;
-                self.list.error = None;
-            }
-            Err(e) => {
-                // The list keeps what the last good search found.
-                self.list.error = Some(brief(&e));
-                return;
-            }
-        }
-        let (selected, offset) = stay.unwrap_or_default();
-        self.list.selected = selected.min(self.list.ids.len().saturating_sub(1));
-        self.list.offset = offset;
+        let found = self.store.search(&self.db, &filter, self.sort, key, MAX_ROWS)?;
+        (self.list.ids, self.list.total) = (found.ids, found.total);
+        Ok(())
     }
 
     /// The text of one of the boxes.
@@ -786,8 +865,6 @@ impl App {
 
     /// Adds a word to the used list and takes its letters off the rack.
     fn build(&mut self, id: UnitId) {
-        // Without a rack the list is the same after: its cursor stays where it is.
-        self.stay = self.rack().is_none().then_some((self.list.selected, self.list.offset));
         self.spend(id);
         self.used_changed();
         self.refresh();

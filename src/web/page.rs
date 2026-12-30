@@ -209,10 +209,21 @@ fn key_of(event: &web_sys::KeyboardEvent) -> Option<KeyEvent> {
     Some(KeyEvent::new(code, modifiers))
 }
 
+/// The element of the page that is the grid's alone. Ratzilla empties
+/// whatever holds its grid each time the window changes size: left the body,
+/// it takes the keyboard's box and button with it the moment a phone's
+/// keyboard comes up.
+const SCREEN: &str = "screen";
+
+/// The grid as it is drawn: all there is in its element.
+fn grid() -> Option<web_sys::Element> {
+    web_sys::window()?.document()?.get_element_by_id(SCREEN)?.first_element_child()
+}
+
 /// The cell of the grid under a point of the page.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a cell of the screen")]
 fn cell_at(x: f64, y: f64, size: (u16, u16)) -> Option<(u16, u16)> {
-    let grid = web_sys::window()?.document()?.get_element_by_id("grid")?;
+    let grid = grid()?;
     let rect = grid.get_bounding_client_rect();
     if size.0 == 0 || size.1 == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
@@ -268,7 +279,7 @@ const HELD: &str = "=";
 
 /// The height of a row of the grid, in pixels.
 fn row_height(size: (u16, u16)) -> Option<f64> {
-    let grid = web_sys::window()?.document()?.get_element_by_id("grid")?;
+    let grid = grid()?;
     (size.1 > 0).then(|| grid.get_bounding_client_rect().height() / f64::from(size.1))
 }
 
@@ -473,7 +484,7 @@ async fn run() -> Result<()> {
     let app = Rc::new(RefCell::new(load().await?));
     status("");
     let fits = Rc::new(Cell::new(fitting().context("the page's type could not be measured")?));
-    let inner = DomBackend::new().map_err(|e| anyhow!("{e}"))?;
+    let inner = DomBackend::new_by_id(SCREEN).map_err(|e| anyhow!("{e}"))?;
     let mut terminal = Terminal::new(Grid { inner, size: Rc::clone(&fits) }).map_err(|e| anyhow!("{e}"))?;
     let heard = Heard::default();
     heard.changed.set(true);
