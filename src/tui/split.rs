@@ -124,11 +124,20 @@ impl App {
 
     /// The splits of the rack over the words the filters let through; with
     /// `with`, only those that hold that word.
-    fn find_splits(&self, with: Option<UnitId>, keep: usize) -> anyhow::Result<Splits> {
+    /// `search` stands in for the word list's own, where a view has one.
+    fn find_splits(
+        &self,
+        with: Option<UnitId>,
+        keep: usize,
+        search: Option<&Search>,
+    ) -> anyhow::Result<Splits> {
         // Every word of a split comes off the rack: none may be short of a letter.
         // What is asked for (a stat, the pattern, the condition) is asked of the
         // split, not of each word: some word must have it.
         let mut filter = Filter { missing: 0, ..self.filter() };
+        if let Some(search) = search {
+            filter.search = search.clone();
+        }
         let stats = std::mem::take(&mut filter.search.stats);
         let glob = std::mem::take(&mut filter.glob);
         let condition = std::mem::take(&mut filter.condition);
@@ -193,7 +202,7 @@ impl App {
 
     /// Splits the rack again and puts the cursor back at the top.
     pub(super) fn refresh_splits(&mut self) {
-        let found = match self.find_splits(None, MAX_ROWS) {
+        let found = match self.find_splits(None, MAX_ROWS, None) {
             Ok(found) => found,
             Err(e) => {
                 self.list.error = Some(brief(&e));
@@ -224,13 +233,13 @@ impl App {
             return;
         }
         self.split.beside_offset = 0;
-        self.split.beside = self.selected_id().map(|unit| self.splits_with(unit));
+        self.split.beside = self.selected_id().map(|unit| self.splits_with(unit, None));
     }
 
     /// The splits of the rack that use a word.
-    pub(super) fn splits_with(&self, unit: UnitId) -> Beside {
+    pub(super) fn splits_with(&self, unit: UnitId, search: Option<&Search>) -> Beside {
         // A search that fails has already said so on the list.
-        let found = self.find_splits(Some(unit), SIDE_ROWS).ok();
+        let found = self.find_splits(Some(unit), SIDE_ROWS, search).ok();
         let (rows, total, cut) = found.map_or((Vec::new(), 0, false), |f| (f.rows, f.total, f.cut));
         Beside { unit, rows, total, cut }
     }

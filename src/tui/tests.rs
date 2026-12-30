@@ -2144,3 +2144,49 @@ fn searching_for_levels() {
     press(&mut app, KeyCode::Tab);
     assert_eq!((app.form.tab, app.form.cursor), (search::Tab::Unit, search::SPLIT_ROWS));
 }
+
+#[test]
+fn every_view_has_its_own_search() {
+    let mut app = fixture_app();
+    let (soup, fry) = (id_of(&app, "soup"), id_of(&app, "fry"));
+    let words = listed(&app).len();
+    let partners = |app: &App| app.word.as_ref().unwrap().partner_count();
+    // A word's page: its bonuses, searched for towers, are none of soup's mods.
+    app.open_word(soup);
+    let all = partners(&app);
+    assert!(all > 0);
+    ctrl(&mut app, 'r');
+    assert_eq!((app.popup, app.scope), (Some(Popup::Search), Scope::Page));
+    press(&mut app, KeyCode::Char('t'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!((app.popup, partners(&app)), (Some(Popup::Word), 0));
+    assert!(screen(&mut app).contains("Search: kind IN ('tower')"));
+    // The word list behind it is as it was.
+    assert_eq!((app.search.clone(), listed(&app).len()), (Search::default(), words));
+    // Another page starts afresh; back has the first as it was left, and forward the second.
+    app.open_word(fry);
+    assert!(partners(&app) > 0 && app.word.as_ref().unwrap().search() == Some(&Search::default()));
+    press(&mut app, KeyCode::Left);
+    assert_eq!(partners(&app), 0);
+    press(&mut app, KeyCode::Right);
+    assert!(partners(&app) > 0);
+    press(&mut app, KeyCode::Esc);
+
+    // The loadout's is its own too.
+    ctrl(&mut app, 'd');
+    ctrl(&mut app, 'r');
+    assert_eq!(app.scope, Scope::Loadout);
+    press(&mut app, KeyCode::Char('t'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.popup, Some(Popup::Loadout));
+    assert!(screen(&mut app).contains("Search: kind IN ('tower')"));
+    assert_eq!((app.search.clone(), app.loadout_search == Search::default()), (Search::default(), false));
+    press(&mut app, KeyCode::Esc);
+    // And the word list's own leaves both alone.
+    ctrl(&mut app, 'r');
+    assert_eq!(app.scope, Scope::Main);
+    press(&mut app, KeyCode::Char('m'));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.popup.is_none() && listed(&app).len() < words);
+    assert_eq!(search_sql(&app.loadout_search), "kind IN ('tower')");
+}

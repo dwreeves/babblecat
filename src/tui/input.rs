@@ -4,7 +4,7 @@ use super::field::Edit;
 use super::layout::{cells, paged, stepped};
 use super::search::{self, FIELDS, Field, SEARCH_ROWS};
 use super::word::TableKind;
-use super::{Action, App, Ask, Focus, OPTIONS, Pane, Popup, SORTS, Step, loadout};
+use super::{Action, App, Ask, Focus, OPTIONS, Pane, Popup, SORTS, Scope, Step, loadout};
 use crate::data::{Communal, LOADOUT_MAX, Talents};
 use crate::filter::Search;
 use crate::split::{SplitSearch, SplitSort};
@@ -119,11 +119,19 @@ impl App {
                 if p == Popup::Loadout {
                     self.loadout_tab = loadout::Tab::Loadout;
                 }
+                // The search is that of the view it is opened from.
+                if p == Popup::Search {
+                    self.scope = match self.popup {
+                        Some(Popup::Loadout) => Scope::Loadout,
+                        Some(Popup::Word) => Scope::Page,
+                        _ => Scope::Main,
+                    };
+                }
                 // The loadout opened from the level goes back to it.
                 match (p, self.popup) {
                     // And the search opened from the loadout, to the loadout.
                     (Popup::Loadout, Some(from @ Popup::Level))
-                    | (Popup::Search, Some(from @ Popup::Loadout)) => {
+                    | (Popup::Search, Some(from @ (Popup::Loadout | Popup::Word))) => {
                         self.back.push(from);
                     }
                     _ => self.back.clear(),
@@ -221,9 +229,11 @@ impl App {
                 self.copied = to_clipboard(&sql).is_ok().then_some(sql);
             }
             Action::SearchReset => {
-                self.search = Search::default();
-                self.split.search = SplitSearch::default();
-                self.refresh();
+                *self.scoped_mut() = Search::default();
+                if self.scope == Scope::Main {
+                    self.split.search = SplitSearch::default();
+                }
+                self.search_changed();
             }
             Action::LevelLoad => {
                 let word = self.level_modal.input.to_string();
@@ -369,6 +379,9 @@ impl App {
             Popup::View => self.key_sort(key.code),
             Popup::Used => self.key_used(key),
             Popup::Loadout => self.key_loadout(key),
+            Popup::Word if ctrl && key.code == KeyCode::Char('r') => {
+                self.perform(Action::Open(Popup::Search));
+            }
             Popup::Word => self.key_word(key.code),
         }
     }
@@ -518,7 +531,7 @@ impl App {
         let cell = at.checked_sub(SEARCH_ROWS);
         match (code, cell) {
             (KeyCode::Enter | KeyCode::Char(' '), Some(i)) => self.toggle_stat(i),
-            (KeyCode::Enter, None) => self.popup = None,
+            (KeyCode::Enter, None) => self.perform(Action::Close),
             (KeyCode::Up, Some(i)) if i >= across => self.form.cursor = at - across,
             (KeyCode::Up, Some(_)) => self.form.cursor = end - 1,
             (KeyCode::Up, None) => self.form.cursor = at.saturating_sub(1).max(first),
@@ -533,16 +546,16 @@ impl App {
             (KeyCode::Left, None) => self.adjust_search(at, Step::Back),
             (KeyCode::Right | KeyCode::Char(' '), None) => self.adjust_search(at, Step::Forward),
             (KeyCode::Backspace | KeyCode::Delete, None) if FIELDS.get(at) == Some(&Field::Required) => {
-                self.search.rules.required = None;
-                self.refresh();
+                self.scoped_mut().rules.required = None;
+                self.search_changed();
             }
             (KeyCode::Backspace | KeyCode::Delete, None) if FIELDS.get(at) == Some(&Field::LevelStarts) => {
-                self.search.level.starts = None;
-                self.refresh();
+                self.scoped_mut().level.starts = None;
+                self.search_changed();
             }
             (KeyCode::Backspace | KeyCode::Delete, None) if FIELDS.get(at) == Some(&Field::LevelCurse) => {
-                self.search.level.curse = None;
-                self.refresh();
+                self.scoped_mut().level.curse = None;
+                self.search_changed();
             }
             (KeyCode::Char(c), None) if !ctrl => self.type_search(c),
             _ => {}

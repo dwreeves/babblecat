@@ -13,7 +13,9 @@ use super::table::WordTable;
 use super::theme::{self, dim};
 use super::{Action, App, Pane, Popup, Step};
 use crate::data::UnitId;
+use crate::filter::Search;
 use crate::split::Split;
+use crate::store::search_sql;
 use crate::term::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -68,6 +70,8 @@ struct Entry {
     detail: usize,
     /// The row a table's cursor is on.
     cursor: usize,
+    /// The search over its tables: its own, and kept with it.
+    search: Search,
 }
 
 #[derive(Default)]
@@ -98,7 +102,7 @@ impl WordModal {
             return;
         }
         self.history.truncate(self.at + 1);
-        self.history.push(Entry { item, detail: 0, cursor: 0 });
+        self.history.push(Entry { item, detail: 0, cursor: 0, search: Search::default() });
         // The oldest go once there are too many.
         let extra = self.history.len().saturating_sub(HISTORY);
         self.history.drain(..extra);
@@ -120,6 +124,12 @@ impl WordModal {
         }
     }
 
+    /// How many partners the word shown has, under its search.
+    #[cfg(test)]
+    pub(super) fn partner_count(&self) -> usize {
+        self.partners.as_ref().and_then(|p| p.data.as_ref()).map_or(0, |d| d.order.len())
+    }
+
     /// The table shown, if it is one.
     #[cfg(test)]
     pub(super) fn table(&self) -> Option<(TableKind, UnitId, usize)> {
@@ -127,6 +137,15 @@ impl WordModal {
             Some(Entry { item: Shown::Table(kind, unit), cursor, .. }) => Some((*kind, *unit, *cursor)),
             _ => None,
         }
+    }
+
+    /// The search of what is showing.
+    pub(super) fn search(&self) -> Option<&Search> {
+        self.history.get(self.at).map(|entry| &entry.search)
+    }
+
+    pub(super) fn search_mut(&mut self) -> Option<&mut Search> {
+        self.history.get_mut(self.at).map(|entry| &mut entry.search)
     }
 
     /// The scroll of the details showing.
@@ -200,16 +219,17 @@ impl App {
         }
     }
 
-    /// Works out the tables of what is now shown.
-    fn load_shown(&mut self) {
+    /// Works out the tables of what is now shown, under its own search.
+    pub(super) fn load_shown(&mut self) {
+        let search = self.word.as_ref().and_then(WordModal::search).cloned().unwrap_or_default();
         let (bonuses, splits) = match self.word.as_ref().and_then(WordModal::shown) {
             Some(Shown::Word(unit)) => (Some(*unit), Some(*unit)),
             Some(Shown::Table(TableKind::Bonuses, unit)) => (Some(*unit), None),
             Some(Shown::Table(TableKind::Splits, unit)) => (None, Some(*unit)),
             _ => (None, None),
         };
-        let partners = bonuses.and_then(|unit| self.partners_of(unit));
-        let splits = splits.map(|unit| self.splits_with(unit));
+        let partners = bonuses.and_then(|unit| self.partners_of(unit, &search));
+        let splits = splits.map(|unit| self.splits_with(unit, Some(&search)));
         if let Some(word) = &mut self.word {
             (word.partners, word.splits) = (partners, splits);
             (word.bonuses, word.splits_offset, word.offset) = (0, 0, 0);
@@ -232,7 +252,8 @@ impl App {
         let Some(unit) = self.word.as_ref().and_then(|word| word.partners.as_ref()).map(|p| p.unit) else {
             return;
         };
-        let partners = self.partners_of(unit);
+        let search = self.word.as_ref().and_then(WordModal::search).cloned().unwrap_or_default();
+        let partners = self.partners_of(unit, &search);
         if let Some(word) = &mut self.word {
             word.partners = partners;
         }
@@ -323,12 +344,25 @@ impl App {
         }
         theme::modal_marks(f, theme::around(inner), detail > 0, more);
         // Back and forward are always there, and dim with nowhere to go.
+        // A split has no table to search.
+        let searched = self.word.as_ref().and_then(WordModal::search).map_or_default(search_sql);
+        let has_tables = !matches!(self.word.as_ref().and_then(WordModal::shown), Some(Shown::Rack(_)));
         let row = [
             Button::new("Back", "\u{2190}", Action::History(Step::Back)).enabled(at > 0),
             Button::new("Forward", "\u{2192}", Action::History(Step::Forward)).enabled(at + 1 < len),
+            Button::new("Search", "^R", Action::Open(Popup::Search)).enabled(has_tables),
             Button::new("Close", "Esc", Action::Close),
         ];
-        self.buttons(f, Rect::new(buttons.x + 1, buttons.y, buttons.width.saturating_sub(1), 1), &row);
+        let row_at = Rect::new(buttons.x + 1, buttons.y, buttons.width.saturating_sub(1), 1);
+        self.buttons(f, row_at, &row);
+        // What the page is searched for, after the buttons where there is room.
+        const BUTTONS: u16 = 52;
+        if !searched.is_empty() && row_at.width > BUTTONS {
+            let at = Rect { x: row_at.x + BUTTONS, width: row_at.width - BUTTONS, ..row_at };
+            let line =
+                Line::from(vec![Span::styled("Search: ", dim()), Span::styled(searched, theme::changed())]);
+            f.render_widget(Paragraph::new(line), at);
+        }
     }
 
     /// A table's box: its name, then the "↗" that opens it larger.

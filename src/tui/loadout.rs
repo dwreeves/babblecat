@@ -70,7 +70,7 @@ impl App {
             condition += " AND unlocked";
         }
         Filter {
-            search: self.search.clone(),
+            search: self.loadout_search.clone(),
             glob: self.loadout_modal.input.to_lowercase(),
             condition,
             ..Filter::default()
@@ -80,7 +80,7 @@ impl App {
     /// Finds the buildings to pick from again, if what they are found for has changed.
     fn refresh_picks(&mut self) {
         let typed = self.loadout_modal.input.as_str();
-        let found_for = format!("{typed}|{}|{:?}", search_sql(&self.search), self.sort);
+        let found_for = format!("{typed}|{}|{:?}", search_sql(&self.loadout_search), self.sort);
         if self.picks.found_for.as_ref() == Some(&found_for) {
             return;
         }
@@ -340,7 +340,7 @@ impl App {
         Self::text_box(f, input, block, &field, Style::new(), !self.confirm_quit);
         self.scrolls.add(input, Self::field_pane(Typed::Loadout, input));
         let of = if self.db.save.is_empty() { "Buildings" } else { "Unlocked" };
-        let sql = search_sql(&self.search);
+        let sql = search_sql(&self.loadout_search);
         let said = vec![
             Line::from(vec![Span::styled(format!("{of}: "), dim()), Span::raw(self.picks.total.to_string())]),
             Line::from(vec![

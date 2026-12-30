@@ -7,7 +7,7 @@ use super::search::{self, FIELDS, Field, FieldView, Mark, Pick, SEARCH_ROWS, STA
 use super::table::WordTable;
 use super::theme::{self, ORANGE, changed, dim, pane, styled, typing};
 use super::tiles::{DOWN_MOST, Fit, TILE_ROWS, Tiles, width_of};
-use super::{Action, App, Ask, Detail, OPTIONS, Pane, Popup, SORTS, Step, Typed};
+use super::{Action, App, Ask, Detail, OPTIONS, Pane, Popup, SORTS, Scope, Step, Typed};
 use crate::data::{Unit, capitalized, stat_name};
 use crate::filter::{Rules, Tri};
 use crate::level::Level;
@@ -131,7 +131,12 @@ impl App {
         // The modal is as tall as a word's side needs, whichever tab shows: the other scrolls.
         let words = cells(SEARCH_ROWS - search::LEVEL_ROWS - self.first_search_row());
         let stats = cells(self.store.search_stats.len().div_ceil(STAT_COLUMNS));
-        let inner = self.modal(f, " Advanced search ".into(), 88, words + stats + rules + 10);
+        let title = match self.scope {
+            Scope::Main => " Advanced search ",
+            Scope::Loadout => " Advanced search: loadout ",
+            Scope::Page => " Advanced search: this page ",
+        };
+        let inner = self.modal(f, title.into(), 88, words + stats + rules + 10);
         let tabs = [("Unit", search::Tab::Unit), ("Level", search::Tab::Level)];
         self.tabs(f, inner, &tabs.map(|(name, of)| (name, of == tab, Action::SearchTab(of))));
         // The marks of more above and below go on the modal's own edge, over the tabs.
@@ -276,7 +281,7 @@ impl App {
                 continue;
             };
             let cell = Rect { x: row.x + cells(i % STAT_COLUMNS) * width, width, ..row };
-            let on = self.search.stats.contains(name);
+            let on = self.scoped().stats.contains(name);
             // Two ranges share the grid, so the harvester's says whose it is.
             let label = if name == "harvest_range" { "Hrv Range".into() } else { stat_name(name) };
             let text = format!(" [{}] {label}", tick(on));
@@ -290,7 +295,7 @@ impl App {
     /// The tick box of a modifier a level can be asked to have, or not to.
     fn draw_level_mod(&mut self, f: &mut Frame, row: Rect, n: usize) {
         let Some(&id) = Mod::all().get(n) else { return };
-        let (shown, style) = match self.search.level.mods.get(&id) {
+        let (shown, style) = match self.scoped().level.mods.get(&id) {
             Some(true) => ("\u{2713}", changed()),
             Some(false) => ("\u{2717}", theme::error().add_modifier(Modifier::BOLD)),
             None => (" ", Style::new()),

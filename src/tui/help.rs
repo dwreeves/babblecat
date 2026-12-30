@@ -111,6 +111,7 @@ fn navigation() -> Vec<(Line<'static>, Option<Action>)> {
     lines.extend(
         [
             entry("^B", "grid or table, in loadout and used words"),
+            entry("^R", "in loadout or a word: a search of its own"),
             entry("Tab", "in loadout: its tabs; in search: unit or level"),
             entry("^Q", "quit"),
             Line::default(),

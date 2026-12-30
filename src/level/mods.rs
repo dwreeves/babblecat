@@ -225,7 +225,7 @@ impl Group {
 }
 
 impl Mod {
-    /// Every modifier a level can have, a group at a time.
+    /// Every modifier a level ever has, a group at a time.
     pub(crate) fn all() -> Vec<Mod> {
         let mut all: Vec<Mod> = LOADOUT_MODS.iter().map(|spec| spec.id).collect();
         all.extend([Mod::StarterModCap, Mod::Deterministic]);
@@ -234,6 +234,8 @@ impl Mod {
                 all.push(spec.id);
             }
         }
+        // In the game's table, but no level ever rolls them.
+        all.retain(|id| !matches!(id, Mod::TowerStartersOnly | Mod::HarvesterStartersOnly));
         // Stable: within a group they stay in the game's order.
         all.sort_by_key(|id| id.group());
         all
@@ -303,7 +305,6 @@ impl Mod {
             | Mod::RackScramble
             | Mod::UniqueLetters
             | Mod::LetterLimit
-            | Mod::NoUpgradeReroll
             | Mod::OneWordInventory => Group::Rack,
             _ => Group::Other,
         }

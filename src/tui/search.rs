@@ -369,12 +369,13 @@ impl SearchForm {
 impl App {
     /// The first row of the form shown: the split's fields are left out of word mode.
     pub(super) fn first_search_row(&self) -> usize {
-        if self.split.on { 0 } else { SPLIT_ROWS }
+        // A split's fields are the word list's alone.
+        if self.split.on && self.scope == super::Scope::Main { 0 } else { SPLIT_ROWS }
     }
 
     /// What a field holds now.
     fn value(&self, field: Field) -> Value {
-        let (split, s) = (&self.split.search, &self.search);
+        let (split, s) = (&self.split.search, self.scoped());
         let r = &s.rules;
         match field {
             Field::Perfect => Value::Flag(split.perfect),
@@ -412,7 +413,8 @@ impl App {
 
     /// Gives a field a value of the kind it holds.
     fn set_value(&mut self, field: Field, value: Value) {
-        let (split, s) = (&mut self.split.search, &mut self.search);
+        let mut split = std::mem::take(&mut self.split.search);
+        let s = self.scoped_mut();
         let r = &mut s.rules;
         match (field, value) {
             (Field::Perfect, Value::Flag(on)) => split.perfect = on,
@@ -441,12 +443,13 @@ impl App {
             // A value of another kind than the field holds: nothing to give it.
             _ => {}
         }
+        self.split.search = split;
     }
 
     /// Steps a tick box to its next state.
     fn cycle(&mut self, tick: Tick) {
-        let next = self.search.asks(tick).step(true);
-        self.search.ask(tick, next);
+        let next = self.scoped().asks(tick).step(true);
+        self.scoped_mut().ask(tick, next);
     }
 
     /// Steps the field on `row` to its next or previous value.
@@ -455,7 +458,7 @@ impl App {
         // Tick boxes have nothing to step through.
         self.set_value(field, self.value(field).stepped(step.forward(), field.range()));
         self.form.cursor = row;
-        self.refresh();
+        self.search_changed();
     }
 
     /// Sets the field under the cursor from a typed key: digits for a number,
@@ -473,7 +476,7 @@ impl App {
             Value::Ticks => {
                 let ticks = field.ticks();
                 if c == 'a' {
-                    ticks.into_iter().for_each(|tick| self.search.ask(tick, Tri::Any));
+                    ticks.into_iter().for_each(|tick| self.scoped_mut().ask(tick, Tri::Any));
                 } else if let Some(&tick) =
                     ticks.iter().find(|tick| tick.label().to_lowercase().starts_with(c))
                 {
@@ -505,19 +508,19 @@ impl App {
             }
         };
         self.set_value(field, value);
-        self.refresh();
+        self.search_changed();
     }
 
     /// The advanced search as one SQL condition.
     pub(super) fn search_text(&self) -> String {
-        search_sql(&self.search)
+        search_sql(self.scoped())
     }
 
     /// The tick boxes and radio buttons of a field, if it has them.
     pub(super) fn search_choices(&self, field: Field) -> Vec<Pick> {
         let ticks = field.ticks().into_iter();
         let mut picks: Vec<Pick> = ticks
-            .map(|tick| Pick { label: tick.label(), mark: Mark::Tick(self.search.asks(tick)) })
+            .map(|tick| Pick { label: tick.label(), mark: Mark::Tick(self.scoped().asks(tick)) })
             .collect();
         if let Some((labels, on)) = self.value(field).radio() {
             let radio = |(n, label)| Pick { label, mark: Mark::Radio(n == on) };
@@ -540,7 +543,7 @@ impl App {
             }
         }
         self.form.cursor = row;
-        self.refresh();
+        self.search_changed();
     }
 
     /// The fields of the tab showing: the first, and one past the last.
@@ -571,14 +574,14 @@ impl App {
     /// Steps the tick box of a level modifier: must have, must not, either.
     fn toggle_level_mod(&mut self, index: usize) {
         let Some(&id) = Mod::all().get(index) else { return };
-        let mods = &mut self.search.level.mods;
+        let mods = &mut self.scoped_mut().level.mods;
         match mods.get(&id).copied() {
             None => mods.insert(id, true),
             Some(true) => mods.insert(id, false),
             Some(false) => mods.remove(&id),
         };
         self.form.cursor = SEARCH_ROWS + index;
-        self.refresh();
+        self.search_changed();
     }
 
     /// A tick box of the grid under the fields: a stat's, or a level modifier's.
@@ -588,14 +591,15 @@ impl App {
         }
         let Some(name) = self.store.search_stats.get(index) else { return };
         let name = name.clone();
-        match self.search.stats.iter().position(|stat| *stat == name) {
+        let stats = &mut self.scoped_mut().stats;
+        match stats.iter().position(|stat| *stat == name) {
             Some(at) => {
-                self.search.stats.remove(at);
+                stats.remove(at);
             }
-            None => self.search.stats.push(name),
+            None => stats.push(name),
         }
         self.form.cursor = SEARCH_ROWS + index;
-        self.refresh();
+        self.search_changed();
     }
 
     /// What a field's row shows: its label, its value, and whether it is off its default.

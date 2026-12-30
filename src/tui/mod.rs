@@ -194,6 +194,18 @@ enum Typed {
     Loadout,
 }
 
+/// Whose search the advanced search's modal is editing: each view has its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Scope {
+    /// The word list's.
+    #[default]
+    Main,
+    /// The loadout's list of buildings to pick from.
+    Loadout,
+    /// The page of a word's modal that is showing.
+    Page,
+}
+
 /// What a level asks before it loads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ask {
@@ -431,6 +443,10 @@ struct App {
     help_tab: help::Tab,
     /// ^C was pressed: asking whether to quit.
     confirm_quit: bool,
+    /// Whose search the advanced search's modal is editing.
+    scope: Scope,
+    /// The search of the loadout's list of buildings.
+    loadout_search: Search,
     /// The level waiting to load: asking what becomes of the used words.
     confirm_level: Option<(String, Ask)>,
     /// The talents picked: the game's to begin with.
@@ -502,6 +518,8 @@ impl App {
             help_offset: 0,
             help_tab: help::Tab::default(),
             confirm_quit: false,
+            scope: Scope::default(),
+            loadout_search: Search::default(),
             confirm_level: None,
             talents: Talents::default(),
             talents_on: true,
@@ -559,6 +577,36 @@ impl App {
         }
         self.used_changed();
         self.refresh();
+    }
+
+    /// The search the advanced search's modal is editing.
+    fn scoped(&self) -> &Search {
+        match self.scope {
+            Scope::Main => &self.search,
+            Scope::Loadout => &self.loadout_search,
+            Scope::Page => self.word.as_ref().and_then(word::WordModal::search).unwrap_or(&self.search),
+        }
+    }
+
+    fn scoped_mut(&mut self) -> &mut Search {
+        match self.scope {
+            Scope::Loadout => &mut self.loadout_search,
+            Scope::Page => match self.word.as_mut().and_then(word::WordModal::search_mut) {
+                Some(search) => search,
+                None => &mut self.search,
+            },
+            Scope::Main => &mut self.search,
+        }
+    }
+
+    /// Finds again whatever the search just edited is over.
+    fn search_changed(&mut self) {
+        match self.scope {
+            Scope::Main => self.refresh(),
+            // Its list is found again when it is next drawn.
+            Scope::Loadout => {}
+            Scope::Page => self.load_shown(),
+        }
     }
 
     /// What the talents add to the stats shown, and what the level takes from them.

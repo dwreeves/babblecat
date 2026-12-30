@@ -3,7 +3,7 @@
 use super::App;
 use super::index::Fractions;
 use crate::data::UnitId;
-use crate::filter::{Filter, Rules, Sort};
+use crate::filter::{Filter, Rules, Search, Sort};
 use crate::semantic::keep_best;
 use crate::store::PartnerKey;
 use anyhow::Result;
@@ -153,16 +153,16 @@ impl App {
         if !self.partners_stale() {
             return;
         }
-        self.partners = self.selected_id().and_then(|id| self.partners_of(id));
+        self.partners = self.selected_id().and_then(|id| self.partners_of(id, &Search::default()));
         self.bonus_box_offset = 0;
     }
 
-    /// The partners of a word; `None` without semantic data.
-    pub(super) fn partners_of(&mut self, id: UnitId) -> Option<Partners> {
+    /// The partners of a word that `search` lets through; `None` without semantic data.
+    pub(super) fn partners_of(&mut self, id: UnitId, search: &Search) -> Option<Partners> {
         self.index.sem.as_ref()?;
         // None yet for a modifier whose index is still being built.
         let fractions = self.index.partners(&self.db, id);
-        let (data, error) = match fractions.map(|fractions| self.rank_partners(id, fractions)) {
+        let (data, error) = match fractions.map(|fractions| self.rank_partners(id, fractions, search)) {
             Some(Ok(data)) => (Some(data), None),
             Some(Err(e)) => (None, Some(format!("{e:#}"))),
             None => (None, None),
@@ -179,7 +179,7 @@ impl App {
 
     /// Orders the partners of word `id`: what is built, then what can be
     /// played now, then what the rack can't spell, then what the level forbids.
-    fn rank_partners(&mut self, id: UnitId, fractions: Fractions) -> Result<PartnerData> {
+    fn rank_partners(&mut self, id: UnitId, fractions: Fractions, wanted: &Search) -> Result<PartnerData> {
         let key = PartnerKey::Word(id);
         self.store.set_partners(key, &fractions)?;
         let fraction = |id: &UnitId| fractions.get(id).copied().unwrap_or(0.0);
@@ -193,11 +193,19 @@ impl App {
             Ok(self.store.search(&self.db, filter, Sort::Rating, Some(key), usize::MAX >> 2)?.ids)
         };
 
+        // What the search lets through, where it asks anything: the rack and the level aside.
+        let lets: Option<HashSet<UnitId>> = if *wanted == Search::default() {
+            None
+        } else {
+            let asked = Filter { search: wanted.clone(), ..Filter::default() };
+            Some(search(&asked)?.into_iter().collect())
+        };
+        let let_through = |id: &UnitId| lets.as_ref().is_none_or(|lets| lets.contains(id));
         // For a mod, the buildings already built come first.
         let mut built: Vec<UnitId> = Vec::new();
         if self.unit(id).kind().is_mod() {
             for used in &self.built.all().collect::<Vec<_>>() {
-                if fractions.contains_key(used) && !built.contains(used) {
+                if fractions.contains_key(used) && !built.contains(used) && let_through(used) {
                     built.push(*used);
                 }
             }
@@ -207,21 +215,24 @@ impl App {
         // Playable: the rack spells it and the level allows it.
         let playable_filter = self.playable_filter();
         let playable: Vec<UnitId> =
-            search(&playable_filter)?.into_iter().filter(|i| seen.insert(*i)).collect();
+            search(&playable_filter)?.into_iter().filter(|i| let_through(i) && seen.insert(*i)).collect();
         // Unplayable: the level allows it but the rack can't spell it.
         // Fewest missing letters first, so near misses lead.
         let allowed = Filter { rack: None, ..playable_filter };
         let rack = self.rack();
         let short = |id: UnitId| rack.as_ref().map_or(0, |rack| self.unit(id).counts.short_of(rack));
-        let mut unplayable: Vec<(usize, UnitId)> =
-            search(&allowed)?.into_iter().filter(|i| seen.insert(*i)).map(|id| (short(id), id)).collect();
+        let mut unplayable: Vec<(usize, UnitId)> = search(&allowed)?
+            .into_iter()
+            .filter(|i| let_through(i) && seen.insert(*i))
+            .map(|id| (short(id), id))
+            .collect();
         unplayable.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| rank(&a.1, &b.1)));
         let unplayable = unplayable.into_iter().map(|(_, id)| id);
         // Restricted: the level rules it out.
         let mut restricted: Vec<UnitId> = fractions
             .keys()
             .copied()
-            .filter(|i| !seen.contains(i) && self.store.shows(&self.db, *i))
+            .filter(|i| !seen.contains(i) && let_through(i) && self.store.shows(&self.db, *i))
             .collect();
         restricted.sort_by(rank);
 
