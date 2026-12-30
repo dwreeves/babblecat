@@ -1,14 +1,13 @@
 //! The one table of words, shared by the word list, the bonus box, the bonus
 //! modal, the loadout and the used words.
 
-use super::partners::Fit;
-use super::partners::{PartnerData, Status};
-use super::theme::{accent, dim, kind_color, lacking, marks, pct, styled};
+use super::partners::{Fit, PartnerData, Status};
+use super::theme::{self, accent, dim, kind_color, lacking, marks, pct, styled};
 use crate::data::{Db, LetterCounts, UnitId};
 use crate::level::Level;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Row, Table};
 use std::collections::HashMap;
@@ -23,8 +22,6 @@ pub(super) struct WordTable<'a> {
     /// When the rows are bonus partners: adds Bonus and Status columns and
     /// grays out the unplayable ones.
     pub(super) partners: Option<&'a PartnerData>,
-    /// Adds the Budget column.
-    pub(super) budget: bool,
     /// The rack; adds the Need column listing the letters each word lacks.
     pub(super) need: Option<LetterCounts>,
     /// Adds the Bonus column: a star for a word with a bonus with something used.
@@ -32,18 +29,23 @@ pub(super) struct WordTable<'a> {
     /// When the rows are a loadout: the level, to strike out the buildings
     /// it won't let start.
     pub(super) level: Option<&'a Level>,
+    /// When the rows are there to pick from: what has been picked, to tick it.
+    pub(super) held: Option<&'a [UnitId]>,
+    /// When the table fills a modal: the modal's frame, where its arrows then go.
+    pub(super) frame: Option<Rect>,
 }
 
 /// The columns, in the order they are shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Col {
+    /// A tick, at the far left: whether the word has been picked.
+    Check,
     Word,
     Kind,
     /// What the save says: favorite, unlocked, mastery.
     Marks,
     Pts,
     Rating,
-    Budget,
     /// A partner's bonus, as a percentage.
     Share,
     /// Whether a partner can be played.
@@ -56,30 +58,20 @@ enum Col {
 
 /// The columns given up as the table narrows, first to last: the numbers,
 /// then the stats, the save's marks and the kind. The word is never given up.
-const FOLDS: [Col; 10] = [
-    Col::Star,
-    Col::Need,
-    Col::Budget,
-    Col::Status,
-    Col::Share,
-    Col::Rating,
-    Col::Pts,
-    Col::Stats,
-    Col::Marks,
-    Col::Kind,
-];
+const FOLDS: [Col; 9] =
+    [Col::Star, Col::Need, Col::Status, Col::Share, Col::Rating, Col::Pts, Col::Stats, Col::Marks, Col::Kind];
 
 /// The word column's width where there is room for it.
 const WORD_WIDTH: u16 = 16;
 
 impl Col {
     const ALL: [Col; 11] = [
+        Col::Check,
         Col::Word,
         Col::Kind,
         Col::Marks,
         Col::Pts,
         Col::Rating,
-        Col::Budget,
         Col::Share,
         Col::Status,
         Col::Need,
@@ -90,10 +82,9 @@ impl Col {
     fn header(self) -> &'static str {
         match self {
             Col::Word => "Word",
-            Col::Kind | Col::Marks => "",
+            Col::Check | Col::Kind | Col::Marks => "",
             Col::Pts => "Pts",
             Col::Rating => "Rating",
-            Col::Budget => "Budget",
             Col::Share | Col::Star => "Bonus",
             Col::Status => "Status",
             Col::Need => "Need",
@@ -105,8 +96,9 @@ impl Col {
     fn width(self, word: u16) -> u16 {
         match self {
             Col::Word => word,
+            Col::Check => 1,
             Col::Kind | Col::Marks | Col::Pts => 3,
-            Col::Rating | Col::Budget | Col::Need => 6,
+            Col::Rating | Col::Need => 6,
             Col::Share | Col::Star => 5,
             Col::Status => 10,
             // Narrower than this the stats say too little to be worth the numbers' room.
@@ -119,17 +111,30 @@ impl Col {
 /// each letter is taken from the rack in turn, and those left over stand out.
 fn spelled(word: &str, rack: Option<&LetterCounts>) -> Line<'static> {
     let Some(rack) = rack else { return Line::from(word.to_uppercase()) };
-    let mut taken: HashMap<u8, u8> = HashMap::new();
-    let letters = word.bytes().map(|letter| {
-        let n = taken.entry(letter).or_insert(0);
-        *n = n.saturating_add(1);
-        let style = if *n > rack.get(letter) { lacking() } else { Style::new() };
+    let letters = rack.cover(word).map(|(letter, held)| {
+        let style = if held { Style::new() } else { lacking() };
         Span::styled(char::from(letter.to_ascii_uppercase()).to_string(), style)
     });
     Line::from(letters.collect::<Vec<_>>())
 }
 
-impl WordTable<'_> {
+impl<'a> WordTable<'a> {
+    /// A plain table of these words from the first on: no cursor, and none
+    /// of the columns that are there only when asked for.
+    pub(super) fn new(ids: &'a [UnitId]) -> WordTable<'a> {
+        WordTable {
+            ids,
+            offset: 0,
+            selected: None,
+            partners: None,
+            need: None,
+            built_fits: None,
+            level: None,
+            held: None,
+            frame: None,
+        }
+    }
+
     /// Rows that fit in `area` under the header.
     pub(super) fn page(area: Rect) -> usize {
         usize::from(area.height.saturating_sub(1)).max(1)
@@ -141,13 +146,18 @@ impl WordTable<'_> {
     pub(super) fn render(&self, db: &Db, f: &mut Frame, area: Rect) -> Vec<(usize, Rect)> {
         let visible: Vec<(usize, UnitId)> =
             self.ids.iter().copied().enumerate().skip(self.offset).take(Self::page(area)).collect();
+        let below = self.offset + Self::page(area) < self.ids.len();
+        match self.frame {
+            Some(frame) => theme::modal_marks(f, frame, self.offset > 0, below),
+            None => theme::scroll_marks(f, theme::around(area), self.offset > 0, below),
+        }
         // The word is shown whole: its column is as wide as the longest one in view.
         let longest = visible.iter().map(|&(_, id)| db[id].word.len()).max().unwrap_or(0).max(4);
         let longest = u16::try_from(longest).unwrap_or(u16::MAX);
         // The save's marks sit beside the kind, when there is a save.
         let has = |col| match col {
+            Col::Check => self.held.is_some(),
             Col::Marks => !db.save.is_empty(),
-            Col::Budget => self.budget,
             Col::Share | Col::Status => self.partners.is_some(),
             Col::Need => self.need.is_some(),
             Col::Star => self.built_fits.is_some(),
@@ -202,23 +212,26 @@ impl WordTable<'_> {
             // Something built needs no letters.
             let rack = self.need.as_ref().filter(|_| status != Some(Status::Built));
             let cell = |col: Col| match col {
+                Col::Check => {
+                    let held = self.held.is_some_and(|held| held.contains(&id));
+                    Cell::from(if held { "\u{2713}" } else { "" })
+                }
                 Col::Word => {
                     let barred = self.level.is_some_and(|level| !level.starters.allow(&u.word));
                     let word = spelled(&u.word, rack);
-                    Cell::from(if barred { word.style(super::theme::barred()) } else { word })
+                    Cell::from(if barred { word.style(theme::barred()) } else { word })
                 }
                 Col::Kind => colored(Cell::from(u.kind().short()), Style::new().fg(kind_color(u.kind()))),
                 Col::Marks => Cell::from(marks(db.save.marks(&u.word), !off)),
                 Col::Pts => Cell::from(format!("{:>3}", u.points)),
                 Col::Rating => Cell::from(format!("{:>6.1}", u.rating())),
-                Col::Budget => Cell::from(format!("{:>6.1}", u.budget)),
                 Col::Share => {
                     Cell::from(format!("{:>5}", self.partners.map_or_default(|d| pct(d.fraction(id)))))
                 }
                 Col::Status => match status {
                     Some(Status::Built) => Cell::from("built").style(accent()),
                     Some(Status::Playable) => Cell::from("playable"),
-                    Some(Status::Restricted) => Cell::from("restricted").style(Style::new().fg(Color::Red)),
+                    Some(Status::Restricted) => Cell::from("restricted").style(theme::error()),
                     _ => Cell::from("unplayable"),
                 },
                 Col::Need => {

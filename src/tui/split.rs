@@ -3,17 +3,18 @@
 
 use super::glyph::glyph_small;
 use super::layout::{cells, scrolled, wrap_around};
-use super::theme::{ORANGE, accent, dim, kind_color, lacking, marks_line, pct, styled};
+use super::theme::{self, ORANGE, accent, dim, kind_color, lacking, pane, pct};
 use super::word::{Rows, TableKind};
-use super::{Action, App, MAX_ROWS, Pane};
+use super::{Action, App, MAX_ROWS, Pane, brief};
 use crate::data::{Kind, LetterCounts, UnitId};
 use crate::filter::{Filter, Search, Sort};
-use crate::split::{Limits, Split, SplitSearch, SplitSort, splits};
+use crate::level::MASTERED;
+use crate::split::{Candidate, Limits, Split, SplitSearch, SplitSort, Splits, splits};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use std::collections::HashMap;
 
 /// The state of rack mode.
@@ -29,9 +30,9 @@ pub(super) struct SplitView {
     mods: HashMap<UnitId, HashMap<UnitId, f32>>,
     /// The row the Details pane last showed.
     shown: Option<usize>,
-    /// Word mode: the box under Details shows the splits that use the
-    /// selected word, not its semantic bonuses.
-    pub(super) side: bool,
+    /// Word mode: what the box under Details shows of the selected word, its
+    /// semantic bonuses or the splits that use it.
+    pub(super) side: TableKind,
     /// Those splits, once worked out.
     pub(super) beside: Option<Beside>,
     /// The first of them shown.
@@ -65,20 +66,16 @@ enum Col {
     Towers,
     Harvesters,
     Mods,
-    /// How many of the words are cursed.
-    Cursed,
-    Longest,
     Left,
-    Bonus,
+    /// What the words are good for, by name: it takes what room is left.
+    Stats,
 }
 
 impl Col {
-    const ALL: [Col; 8] =
-        [Col::Pts, Col::Towers, Col::Harvesters, Col::Mods, Col::Cursed, Col::Longest, Col::Left, Col::Bonus];
+    const ALL: [Col; 6] = [Col::Pts, Col::Towers, Col::Harvesters, Col::Mods, Col::Left, Col::Stats];
 
     /// The order they are given up in as the list narrows.
-    const FOLDS: [Col; 8] =
-        [Col::Bonus, Col::Left, Col::Longest, Col::Mods, Col::Harvesters, Col::Towers, Col::Cursed, Col::Pts];
+    const FOLDS: [Col; 6] = [Col::Stats, Col::Left, Col::Mods, Col::Harvesters, Col::Towers, Col::Pts];
 
     fn header(self) -> &'static str {
         match self {
@@ -86,18 +83,17 @@ impl Col {
             Col::Towers => "Twr",
             Col::Harvesters => "Hrv",
             Col::Mods => "Mod",
-            Col::Cursed => "Crs",
-            Col::Longest => "Len",
             Col::Left => "Left",
-            Col::Bonus => "Bonus",
+            Col::Stats => "Stats",
         }
     }
 
     fn width(self) -> u16 {
         match self {
-            Col::Pts | Col::Towers | Col::Harvesters | Col::Mods | Col::Cursed | Col::Longest => 3,
+            Col::Pts | Col::Towers | Col::Harvesters | Col::Mods => 3,
             Col::Left => 6,
-            Col::Bonus => 5,
+            // The least it is worth showing at.
+            Col::Stats => 14,
         }
     }
 }
@@ -124,7 +120,7 @@ impl App {
 
     /// The splits of the rack over the words the filters let through; with
     /// `with`, only those that hold that word.
-    fn find_splits(&self, with: Option<UnitId>, keep: usize) -> anyhow::Result<crate::split::Splits> {
+    fn find_splits(&self, with: Option<UnitId>, keep: usize) -> anyhow::Result<Splits> {
         // Every word of a split comes off the rack: none may be short of a letter.
         // What is asked for (a stat, the pattern, the condition) is asked of the
         // split, not of each word: some word must have it.
@@ -171,14 +167,14 @@ impl App {
                 *matches.entry(id).or_default() |= 1 << bit;
             }
         }
-        let of =
-            |id: &UnitId| (*id, has.get(id).copied().unwrap_or(0), matches.get(id).copied().unwrap_or(0));
-        let words: Vec<(UnitId, u64, u16)> = ids.iter().map(of).collect();
-        let level = self.level.as_ref();
+        let candidate = |&id: &UnitId| Candidate {
+            id,
+            stats: has.get(&id).copied().unwrap_or(0),
+            patterns: matches.get(&id).copied().unwrap_or(0),
+        };
+        let words: Vec<Candidate> = ids.iter().map(candidate).collect();
         let limits = Limits {
-            unique_tower_letter: level.is_some_and(|l| l.unique_tower_letter),
-            unique_tower_len: level.is_some_and(|l| l.unique_tower_len),
-            unique_mod_len: level.is_some_and(|l| l.unique_mod_len),
+            unique: self.unique(),
             stats: (0..asked.len()).fold(0, |all, bit| all | (1 << bit)),
             patterns: u32::try_from(patterns.len()).unwrap_or(0),
             with: with.map_or_else(|| self.split.locked.clone(), |with| vec![with]),
@@ -196,8 +192,7 @@ impl App {
         let found = match self.find_splits(None, MAX_ROWS) {
             Ok(found) => found,
             Err(e) => {
-                let text = format!("{e:#}");
-                self.list.error = Some(text.lines().next().unwrap_or("").to_string());
+                self.list.error = Some(brief(&e));
                 return;
             }
         };
@@ -213,7 +208,7 @@ impl App {
 
     /// True when the box of splits that use the selected word is showing and out of date.
     pub(super) fn word_splits_stale(&self) -> bool {
-        self.split.side
+        self.split.side == TableKind::Splits
             && !self.split.on
             && self.selected_id() != self.split.beside.as_ref().map(|beside| beside.unit)
     }
@@ -278,7 +273,7 @@ impl App {
     }
 
     /// The words of a split, each in the color of its kind.
-    fn split_words(&self, split: &Split) -> Line<'static> {
+    fn split_words(&mut self, split: &Split) -> Line<'static> {
         let mut spans = Vec::new();
         for (n, &id) in split.words.iter().enumerate() {
             if n > 0 {
@@ -287,7 +282,38 @@ impl App {
             let u = self.unit(id);
             spans.push(Span::styled(u.word.to_uppercase(), Style::new().fg(kind_color(u.kind()))));
         }
+        let marks = self.split_marks(split);
+        if !marks.is_empty() {
+            spans.push(Span::raw(" "));
+            spans.extend(marks);
+        }
         Line::from(spans)
+    }
+
+    /// What stands out about a split, after its words: a cursed word, a
+    /// semantic bonus, a favorite, a mastered word.
+    fn split_marks(&mut self, split: &Split) -> Vec<Span<'static>> {
+        let bonus = !self.split_bonuses(&split.words).is_empty();
+        let saved = |id: &UnitId| self.db.save.marks(&self.unit(*id).word);
+        let marks = [
+            (self.cursed_in(split) > 0, "\u{2620}", Color::Magenta),
+            (bonus, "!", Color::Yellow),
+            (split.words.iter().any(|id| saved(id).favorite), "\u{2665}", Color::Magenta),
+            (split.words.iter().any(|id| saved(id).mastery == MASTERED), "\u{2b51}", theme::MASTERY),
+        ];
+        let shown = marks.into_iter().filter(|mark| mark.0);
+        shown.map(|(_, mark, color)| Span::styled(mark, Style::new().fg(color))).collect()
+    }
+
+    /// What a split's words are good for, each name once.
+    fn split_stats(&self, split: &Split) -> String {
+        let mut names: Vec<String> = Vec::new();
+        for name in split.words.iter().flat_map(|&id| self.unit(id).stat_names()) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(", ")
     }
 
     pub(super) fn draw_splits(&mut self, f: &mut Frame, area: Rect) {
@@ -307,7 +333,7 @@ impl App {
             title.push(Span::raw(" "));
             x += w + 1;
         }
-        let block = Block::bordered().title(Line::from(title));
+        let block = pane().title(Line::from(title));
         let inner = block.inner(area);
         f.render_widget(block, area);
         if self.split.rows.is_empty() {
@@ -317,6 +343,8 @@ impl App {
         }
         self.list.page = usize::from(inner.height.saturating_sub(1)).max(1);
         self.list.offset = scrolled(self.list.offset, self.list.selected, self.list.page);
+        let below = self.list.offset + self.list.page < self.split.rows.len();
+        theme::scroll_marks(f, area, self.list.offset > 0, below);
         let visible: Vec<(usize, Split)> =
             self.split.rows.iter().cloned().enumerate().skip(self.list.offset).take(self.list.page).collect();
         for (n, row) in self.split_table(f, inner, &visible, Some(self.list.selected)) {
@@ -326,21 +354,19 @@ impl App {
 
     /// The names of the box under Details, the one showing first, and where each is.
     pub(super) fn side_title(&mut self, area: Rect) -> Line<'static> {
-        let names = [(" Semantic Bonuses ", false), (" Splits ", true)];
+        let names = [(" Semantic Bonuses ", TableKind::Bonuses), (" Splits ", TableKind::Splits)];
         let mut x = area.x + 1;
         let mut spans = Vec::new();
         for (name, side) in names {
             let on = side == self.split.side;
-            spans
-                .push(Span::styled(name, if on { Style::new().add_modifier(Modifier::BOLD) } else { dim() }));
+            spans.push(Span::styled(name, if on { Style::new() } else { dim() }));
             let w = cells(name.len());
             self.hits.add(Rect::new(x, area.y, w, 1).intersection(area), Action::Side(side));
             x += w;
         }
         // The table showing opens on its own, larger.
         if let Some(id) = self.selected_id() {
-            let kind = if self.split.side { TableKind::Splits } else { TableKind::Bonuses };
-            spans.push(self.larger(x, area, Action::Table(kind, id)));
+            spans.push(self.larger(x, area, Action::Table(self.split.side, id)));
             spans.push(Span::raw(" "));
         }
         Line::from(spans)
@@ -349,7 +375,7 @@ impl App {
     /// Word mode's box under Details when it shows the splits that use the selected word.
     pub(super) fn draw_word_splits(&mut self, f: &mut Frame, area: Rect) {
         self.scrolls.add(area, Pane::BonusBox);
-        let block = Block::bordered();
+        let block = pane();
         let inner = block.inner(area);
         let message = match &self.split.beside {
             _ if self.rack().is_none() => Some("Rack is empty."),
@@ -368,7 +394,7 @@ impl App {
         f.render_widget(block.title_bottom(counts.unwrap_or_default()), area);
         let title = self.side_title(area);
         f.render_widget(
-            Paragraph::new(title),
+            Paragraph::new(title).style(Style::new().remove_modifier(Modifier::DIM)),
             Rect { x: area.x + 1, height: 1, width: area.width.saturating_sub(2), ..area },
         );
         if let Some(message) = message {
@@ -378,6 +404,12 @@ impl App {
         let rows = self.split.beside.as_ref().map_or_default(|beside| beside.rows.clone());
         let page = usize::from(inner.height.saturating_sub(1)).max(1);
         self.split.beside_offset = self.split.beside_offset.min(rows.len().saturating_sub(page));
+        theme::scroll_marks(
+            f,
+            area,
+            self.split.beside_offset > 0,
+            self.split.beside_offset + page < rows.len(),
+        );
         let visible: Vec<(usize, Split)> =
             rows.into_iter().enumerate().skip(self.split.beside_offset).take(page).collect();
         // A row opens its split.
@@ -395,9 +427,8 @@ impl App {
         selected: Option<usize>,
     ) -> Vec<(usize, Rect)> {
         // The words are shown whole; the numbers go, last first, to make room.
-        let width =
-            |split: &Split| -> usize { split.words.iter().map(|&id| self.unit(id).word.len() + 1).sum() };
-        let longest = cells(visible.iter().map(|(_, split)| width(split)).max().unwrap_or(0));
+        let lines: Vec<Line> = visible.iter().map(|(_, split)| self.split_words(split)).collect();
+        let longest = cells(lines.iter().map(|line| line.width() + 1).max().unwrap_or(0));
         let mut cols: Vec<Col> = Col::ALL.to_vec();
         let taken = |cols: &[Col]| 2 + longest + cols.iter().map(|col| col.width() + 1).sum::<u16>();
         for fold in Col::FOLDS {
@@ -408,38 +439,41 @@ impl App {
         }
         let mut header = vec!["", "Words"];
         header.extend(cols.iter().map(|col| col.header()));
-        let mut widths = vec![Constraint::Length(1), Constraint::Min(longest.saturating_sub(1))];
-        widths.extend(cols.iter().map(|col| Constraint::Length(col.width())));
+        // Without the stats to take up the room that is left, the words do.
+        let stats = cols.contains(&Col::Stats);
+        let words = longest.saturating_sub(1);
+        let mut widths = vec![
+            Constraint::Length(1),
+            if stats { Constraint::Length(words) } else { Constraint::Min(words) },
+        ];
+        widths.extend(cols.iter().map(|col| match col {
+            Col::Stats => Constraint::Min(col.width()),
+            _ => Constraint::Length(col.width()),
+        }));
 
         let mut rows = Vec::new();
         let mut shown = Vec::new();
-        for ((n, split), y) in visible.iter().zip(inner.y + 1..) {
-            let bonuses = self.split_bonuses(&split.words).len();
-            let cursed = self.cursed_in(split);
+        for (((n, split), words), y) in visible.iter().zip(lines).zip(inner.y + 1..) {
             let star = if split.perfect() { "\u{2b51}" } else { "" };
-            // The counts of each kind, in the kind's color.
-            let count =
-                |n: u32, kind: Kind| Cell::from(format!("{n:>3}")).style(Style::new().fg(kind_color(kind)));
-            let mut row = vec![Cell::from(star).style(accent()), Cell::from(self.split_words(split))];
+            // The counts of each kind, in the kind's color; none has no color.
+            let count = |n: u32, kind: Kind| {
+                let style = if n == 0 { Style::new() } else { Style::new().fg(kind_color(kind)) };
+                Cell::from(format!("{n:>3}")).style(style)
+            };
+            let mut row = vec![Cell::from(star).style(accent()), Cell::from(words)];
             row.extend(cols.iter().map(|col| match col {
                 Col::Pts => Cell::from(format!("{:>3}", split.points)),
                 Col::Towers => count(split.towers, Kind::Tower),
                 Col::Harvesters => count(split.harvesters, Kind::Harvester),
                 Col::Mods => count(split.mods, Kind::Action),
-                Col::Cursed if cursed == 0 => Cell::from(""),
-                Col::Cursed => Cell::from(format!("{cursed:>3}")).style(Style::new().fg(Color::Red)),
-                Col::Longest => Cell::from(format!("{:>3}", split.longest)),
                 Col::Left if split.left.is_empty() => Cell::from(""),
                 Col::Left if split.left.len() > 6 => {
                     Cell::from(split.left.len().to_string()).style(lacking())
                 }
                 Col::Left => Cell::from(split.left.clone()).style(lacking()),
-                Col::Bonus if bonuses == 0 => Cell::from(""),
-                Col::Bonus => Cell::from(format!("{bonuses:>5}")).style(accent()),
+                Col::Stats => Cell::from(self.split_stats(split)),
             }));
-            let on = selected == Some(*n);
-            let style = if on { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
-            rows.push(Row::new(row).style(style));
+            rows.push(Row::new(row).style(theme::cursor(selected == Some(*n))));
             shown.push((*n, Rect::new(inner.x, y, inner.width, 1)));
         }
         f.render_widget(Table::new(rows, widths).header(Row::new(header).style(dim())), inner);
@@ -449,7 +483,7 @@ impl App {
     /// The Details pane of rack mode: the selected split's sums, then each of its words.
     pub(super) fn draw_split_detail(&mut self, f: &mut Frame, area: Rect) {
         self.scrolls.add(area, Pane::Detail);
-        let block = Block::bordered().title(" Details ");
+        let block = pane().title(" Details ");
         let Some(split) = self.selected_split().cloned() else {
             f.render_widget(block, area);
             return;
@@ -461,7 +495,8 @@ impl App {
         let inner = block.inner(area);
         let (offset, more) = self.draw_split(f, inner, &split, self.detail.offset);
         self.detail.offset = offset;
-        f.render_widget(if more { block.title_bottom(" scroll for more ") } else { block }, area);
+        f.render_widget(block, area);
+        theme::scroll_marks(f, area, offset > 0, more);
     }
 
     /// Draws a split in `inner` from row `offset`: its sums, then each of its
@@ -489,43 +524,36 @@ impl App {
         }
         let cursed = self.cursed_in(split);
         if cursed > 0 {
-            top.push(Span::styled(format!("   Cursed: {cursed}"), Style::new().fg(Color::Red)));
+            top.push(Span::styled(format!("   Cursed: {cursed}"), theme::error()));
         }
-        let mut lines = vec![Line::from(top)];
+        let lines = vec![Line::from(top)];
+        // Each word says which of the others it has a bonus with.
         let bonuses = self.split_bonuses(&split.words);
-        if !bonuses.is_empty() {
-            let mut spans = vec![label(&format!("SEMANTIC BONUSES ({}): ", bonuses.len()))];
-            for (n, bonus) in bonuses.iter().enumerate() {
-                if n > 0 {
-                    spans.push(Span::raw(", "));
-                }
-                let (modifier, building) = (self.unit(bonus.modifier), self.unit(bonus.building));
-                let text = format!(
-                    "{} \u{2192} {} ({})",
-                    modifier.word.to_uppercase(),
-                    building.word.to_uppercase(),
-                    pct(bonus.fraction)
-                );
-                spans.push(Span::styled(text, accent()));
-            }
-            lines.push(Line::from(spans));
-        }
         let (full, height) = (usize::from(inner.width.max(1)), usize::from(inner.height));
         let mut lines = wrap_around(lines, full, 0, full);
         // Where each word's name is: it opens the word's modal. And its buttons.
         let mut headings: Vec<(usize, UnitId)> = Vec::new();
         let mut buttons: Vec<(usize, u16, u16, Action)> = Vec::new();
-        let face = Style::new().fg(Color::Rgb(15, 23, 42)).bg(Color::Rgb(203, 213, 225));
+        let face = theme::button();
         for &id in &split.words {
             let u = self.unit(id);
-            let mut card = vec![Line::from(vec![
-                Span::styled(u.word.to_uppercase(), Style::new().fg(ORANGE).add_modifier(Modifier::BOLD)),
-                label(&format!(" ({})", u.kind().label())),
-            ])];
-            card.extend(u.card().iter().map(|l| styled(l, true)));
-            card.extend(marks_line(self.db.save.marks(&u.word)));
-            if self.db.cursed.contains(&u.word) {
-                card.push(Line::styled("CURSED", Style::new().fg(Color::Red)));
+            let mut card = self.card_head(id);
+            let partners: Vec<String> = bonuses
+                .iter()
+                .filter_map(|bonus| match (bonus.modifier == id, bonus.building == id) {
+                    (true, _) => Some((bonus.building, bonus.fraction)),
+                    (_, true) => Some((bonus.modifier, bonus.fraction)),
+                    _ => None,
+                })
+                .map(|(other, fraction)| {
+                    format!("{} ({})", self.unit(other).word.to_uppercase(), pct(fraction))
+                })
+                .collect();
+            if !partners.is_empty() {
+                card.push(Line::from(vec![
+                    label("SEMANTIC BONUSES: "),
+                    Span::styled(partners.join(", "), accent()),
+                ]));
             }
             // A building's letter sits to the right of its card: the small one,
             // since there are several cards to a pane. Gone where the pane is narrow.
@@ -552,7 +580,7 @@ impl App {
             ]));
         }
         let offset = offset.min(lines.len().saturating_sub(height));
-        let more = lines.len() > height;
+        let more = offset + height < lines.len();
         f.render_widget(Paragraph::new(lines).scroll((cells(offset), 0)), inner);
         for (line, id) in headings {
             let Some(row) = line.checked_sub(offset) else { continue };

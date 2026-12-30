@@ -20,7 +20,7 @@
 //! as well.
 
 use crate::data::{Db, UnitId};
-use crate::filter::{Double, Edge, Filter, Rules, Search, Sort, Status, WordKind};
+use crate::filter::{Double, Edge, Filter, Rules, Search, Sort, Status, Tri, WordKind};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -56,7 +56,7 @@ pub(crate) trait Engine {
 }
 
 /// Columns of `words` that describe the spelling, for use in a custom condition.
-pub(crate) const SPELLING_COLUMNS: &str = "word, kind ('tower', 'harvester', 'mod'), len, points, rating (points + 1.5 x len), budget, \
+pub(crate) const SPELLING_COLUMNS: &str = "word, kind ('tower', 'harvester', 'mod'), len, points, rating (points + 1.5 x len), \
      vowels (AEIOU), consonants (not AEIOUY), distinct_vowels, distinct_letters, \
      doubled (letters used 2+ times), max_repeat, adjacent_double, cursed, palindrome, \
      favorite, unlocked, known, mastery (from your save), l_a .. l_z (count of each letter), \
@@ -291,9 +291,9 @@ impl Conditions {
         }
         for (flag, column) in [(s.palindrome, "palindrome"), (s.cursed, "cursed")] {
             match flag {
-                Some(true) => self.push(column),
-                Some(false) => self.push(format!("NOT {column}")),
-                None => {}
+                Tri::Any => {}
+                Tri::Yes => self.push(column),
+                Tri::No => self.push(format!("NOT {column}")),
             }
         }
         for (status, must) in &s.status {
@@ -558,8 +558,7 @@ impl Store {
                 params.push(term.to_string());
                 order.push("s.v DESC");
             }
-            (Sort::Budget | Sort::Stat, _) => order.push("w.budget DESC"),
-            (Sort::Rating, _) => order.extend(["w.rating DESC", "w.budget DESC"]),
+            (Sort::Rating | Sort::Stat, _) => order.push("w.rating DESC"),
             (Sort::Points, _) => order.push("w.points DESC"),
             (Sort::Length, _) => order.push("w.len DESC"),
             (Sort::Alpha, _) => {}
@@ -790,7 +789,7 @@ mod tests {
         let store = Store::new(&db).unwrap();
         for sql in ["nonsense >", "no_such_column > 1", "len > 3; drop table words"] {
             let bad = Filter { condition: sql.into(), ..Filter::default() };
-            assert!(store.search(&db, &bad, Sort::Budget, None, 10).is_err(), "{sql}");
+            assert!(store.search(&db, &bad, Sort::Rating, None, 10).is_err(), "{sql}");
         }
         assert_eq!(condition("len > 0").len(), db.len());
     }
@@ -834,8 +833,8 @@ mod tests {
     fn sorts() {
         let towers = |sort| found(&Filter { kind: Some(WordKind::Tower), ..Filter::default() }, sort);
         assert_eq!(
-            towers(Sort::Budget),
-            ["drillabilities", "stone", "retina", "banana", "axe", "fire", "fore", "tin"]
+            towers(Sort::Rating),
+            ["drillabilities", "banana", "retina", "axe", "fire", "fore", "stone", "tin"]
         );
         assert_eq!(
             towers(Sort::Length),
@@ -885,7 +884,7 @@ mod tests {
             rules: Rules { min_len: 4, valuable_count: 2, ..Rules::default() },
             kinds: [WordKind::Tower, WordKind::Mod].into(),
             harvests: vec![Resource::Wood, Resource::Ore],
-            cursed: Some(false),
+            cursed: Tri::No,
             stats: vec!["pierce".into(), "not a column".into()],
             ..Search::default()
         };
@@ -905,7 +904,7 @@ mod tests {
         };
 
         let retains = Filter { rack: rack("retains"), ..Filter::default() };
-        let got = words(&retains, Sort::Budget);
+        let got = words(&retains, Sort::Rating);
         assert!(got.contains(&"retains") && got.contains(&"stainer") && got.contains(&"tin"));
         assert!(!got.contains(&"tree"), "needs two Es");
         assert!(got.iter().all(|w| w.len() >= 3 && w.len() <= 7));
@@ -967,7 +966,7 @@ mod tests {
                 .all(|w| matches!(&db.get(w).unwrap().1.body, Body::Tower(t) if t.attack_interval < 1.0))
         );
         let bad = Filter { condition: "nonsense >".into(), ..Filter::default() };
-        assert!(store.search(&db, &bad, Sort::Budget, None, 10).is_err());
+        assert!(store.search(&db, &bad, Sort::Rating, None, 10).is_err());
 
         let taken = Filter { glob: "s?p".into(), taken_tower_initials: vec![b's'], ..Filter::default() };
         assert!(words(&taken, Sort::Alpha).iter().all(|w| db.get(w).unwrap().1.kind() != Kind::Tower));

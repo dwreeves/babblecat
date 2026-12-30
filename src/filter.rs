@@ -1,7 +1,7 @@
 //! Word filters: rack letters, kind, glob, stat and the per-level word rules.
 //! These only describe a search; `store` turns them into SQL.
 
-use crate::data::LetterCounts;
+use crate::data::{Kind, LetterCounts};
 #[cfg(feature = "native")]
 use clap::ValueEnum;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +16,16 @@ pub(crate) enum WordKind {
 
 impl WordKind {
     pub(crate) const ALL: [WordKind; 3] = [WordKind::Tower, WordKind::Harvester, WordKind::Mod];
+
+    /// The kind a search files a word under; `None` for a word that makes nothing known.
+    pub(crate) fn of(kind: Kind) -> Option<WordKind> {
+        match kind {
+            Kind::Tower => Some(WordKind::Tower),
+            Kind::Harvester => Some(WordKind::Harvester),
+            Kind::Action | Kind::Quality => Some(WordKind::Mod),
+            Kind::Other => None,
+        }
+    }
 
     /// As the `kind` column spells it.
     pub(crate) fn name(self) -> &'static str {
@@ -72,13 +82,86 @@ impl Status {
     }
 }
 
-/// The three states of a tick box that can also forbid: blank, must, must
-/// not, in the order a click steps through them.
-pub(crate) fn next_state(state: Option<bool>) -> Option<bool> {
-    match state {
-        None => Some(true),
-        Some(true) => Some(false),
-        Some(false) => None,
+/// A setting with a fixed list of choices, which keys and clicks step through.
+pub(crate) trait Choice: Copy + PartialEq + 'static {
+    /// Every choice in the order they are stepped through, the default first.
+    const ALL: &'static [Self];
+
+    fn label(self) -> &'static str;
+
+    /// Where the choice is in `ALL`.
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|choice| *choice == self).unwrap_or(0)
+    }
+
+    /// The next choice, or the previous one going backwards. They loop.
+    fn step(self, forward: bool) -> Self {
+        let len = Self::ALL.len().max(1);
+        let to = (self.index() + if forward { 1 } else { len - 1 }) % len;
+        Self::ALL.get(to).copied().unwrap_or(self)
+    }
+}
+
+/// Whether a search asks for something, rules it out, or lets it be: the
+/// three states of a tick box that can also forbid, in the order a click
+/// steps through them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Tri {
+    #[default]
+    Any,
+    Yes,
+    No,
+}
+
+impl Tri {
+    /// Whether it must be so (true) or must not (false); `None` for either.
+    pub(crate) fn must(self) -> Option<bool> {
+        match self {
+            Tri::Any => None,
+            Tri::Yes => Some(true),
+            Tri::No => Some(false),
+        }
+    }
+}
+
+impl From<Option<bool>> for Tri {
+    fn from(must: Option<bool>) -> Tri {
+        match must {
+            None => Tri::Any,
+            Some(true) => Tri::Yes,
+            Some(false) => Tri::No,
+        }
+    }
+}
+
+impl Choice for Tri {
+    const ALL: &'static [Tri] = &[Tri::Any, Tri::Yes, Tri::No];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tri::Any => "any",
+            Tri::Yes => "yes",
+            Tri::No => "no",
+        }
+    }
+}
+
+/// Something a search can ask a word to be, or not to be: a tick box of the
+/// advanced search.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tick {
+    Kind(WordKind),
+    Harvests(Resource),
+    Status(Status),
+}
+
+impl Tick {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Tick::Kind(kind) => kind.name(),
+            Tick::Harvests(resource) => resource.name(),
+            Tick::Status(status) => status.name(),
+        }
     }
 }
 
@@ -115,21 +198,10 @@ pub(crate) enum Edge {
     Consonant,
 }
 
-impl Edge {
-    fn next(self) -> Self {
-        match self {
-            Edge::Any => Edge::Vowel,
-            Edge::Vowel => Edge::Consonant,
-            Edge::Consonant => Edge::Any,
-        }
-    }
+impl Choice for Edge {
+    const ALL: &'static [Edge] = &[Edge::Any, Edge::Vowel, Edge::Consonant];
 
-    /// The next choice, or the previous one going backwards.
-    pub(crate) fn step(self, forward: bool) -> Self {
-        if forward { self.next() } else { self.next().next() }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Edge::Any => "any",
             Edge::Vowel => "vowel",
@@ -149,21 +221,10 @@ pub(crate) enum Double {
     Forbid,
 }
 
-impl Double {
-    fn next(self) -> Self {
-        match self {
-            Double::Any => Double::Require,
-            Double::Require => Double::Forbid,
-            Double::Forbid => Double::Any,
-        }
-    }
+impl Choice for Double {
+    const ALL: &'static [Double] = &[Double::Any, Double::Require, Double::Forbid];
 
-    /// The next choice, or the previous one going backwards.
-    pub(crate) fn step(self, forward: bool) -> Self {
-        if forward { self.next() } else { self.next().next() }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Double::Any => "any",
             Double::Require => "required",
@@ -244,6 +305,17 @@ impl Rules {
     }
 }
 
+/// The level rules that hold between the words built in one level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unique {
+    /// Towers must all start with different letters.
+    pub(crate) tower_letter: bool,
+    /// Each new tower needs a word length no other tower has.
+    pub(crate) tower_len: bool,
+    /// Each new mod needs a word length no other mod has.
+    pub(crate) mod_len: bool,
+}
+
 /// The advanced search: everything a level rule can ask for, and more.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Search {
@@ -256,11 +328,11 @@ pub(crate) struct Search {
     /// First and last letter must match.
     pub(crate) same_ends: bool,
     /// Only cursed words, or only uncursed ones.
-    pub(crate) cursed: Option<bool>,
+    pub(crate) cursed: Tri,
     /// What the save must say of a word (true) or must not (false).
     pub(crate) status: BTreeMap<Status, bool>,
     /// Only palindromes, or only words that aren't.
-    pub(crate) palindrome: Option<bool>,
+    pub(crate) palindrome: Tri,
     /// Kinds to show. Empty means all.
     pub(crate) kinds: BTreeSet<WordKind>,
     /// Kinds to leave out.
@@ -280,45 +352,46 @@ impl Search {
         shown.chain(self.kinds_not.iter().map(|k| format!("not {}", k.name()))).collect()
     }
 
-    /// Whether a kind must be shown, must not be, or neither.
-    pub(crate) fn kind_state(&self, kind: WordKind) -> Option<bool> {
-        if self.kinds.contains(&kind) { Some(true) } else { self.kinds_not.contains(&kind).then_some(false) }
-    }
-
-    pub(crate) fn set_kind(&mut self, kind: WordKind, state: Option<bool>) {
-        self.kinds.remove(&kind);
-        self.kinds_not.remove(&kind);
-        match state {
-            Some(true) => self.kinds.insert(kind),
-            Some(false) => self.kinds_not.insert(kind),
-            None => false,
+    /// What the search asks of a tick box.
+    pub(crate) fn asks(&self, tick: Tick) -> Tri {
+        let must = match tick {
+            Tick::Kind(kind) if self.kinds.contains(&kind) => Some(true),
+            Tick::Kind(kind) => self.kinds_not.contains(&kind).then_some(false),
+            Tick::Harvests(resource) if self.harvests.contains(&resource) => Some(true),
+            Tick::Harvests(resource) => self.harvests_not.contains(&resource).then_some(false),
+            Tick::Status(status) => self.status.get(&status).copied(),
         };
+        must.into()
     }
 
-    /// Whether a resource must be harvested, must not be, or neither.
-    pub(crate) fn harvest_state(&self, resource: Resource) -> Option<bool> {
-        if self.harvests.contains(&resource) {
-            Some(true)
-        } else {
-            self.harvests_not.contains(&resource).then_some(false)
+    /// Sets a tick box: what it stands for must be so, must not, or either.
+    pub(crate) fn ask(&mut self, tick: Tick, state: Tri) {
+        match tick {
+            Tick::Kind(kind) => {
+                self.kinds.remove(&kind);
+                self.kinds_not.remove(&kind);
+                match state.must() {
+                    Some(true) => self.kinds.insert(kind),
+                    Some(false) => self.kinds_not.insert(kind),
+                    None => false,
+                };
+            }
+            Tick::Harvests(resource) => {
+                self.harvests.retain(|r| *r != resource);
+                self.harvests_not.retain(|r| *r != resource);
+                match state.must() {
+                    Some(true) => self.harvests.push(resource),
+                    Some(false) => self.harvests_not.push(resource),
+                    None => {}
+                }
+            }
+            Tick::Status(status) => {
+                match state.must() {
+                    Some(must) => self.status.insert(status, must),
+                    None => self.status.remove(&status),
+                };
+            }
         }
-    }
-
-    pub(crate) fn set_harvest(&mut self, resource: Resource, state: Option<bool>) {
-        self.harvests.retain(|r| *r != resource);
-        self.harvests_not.retain(|r| *r != resource);
-        match state {
-            Some(true) => self.harvests.push(resource),
-            Some(false) => self.harvests_not.push(resource),
-            None => {}
-        }
-    }
-
-    pub(crate) fn set_status(&mut self, status: Status, state: Option<bool>) {
-        match state {
-            Some(must) => self.status.insert(status, must),
-            None => self.status.remove(&status),
-        };
     }
 
     pub(crate) fn summary(&self) -> String {
@@ -338,15 +411,12 @@ impl Search {
         if self.same_ends {
             parts.push("same first and last".into());
         }
-        match self.palindrome {
-            Some(true) => parts.push("palindrome".into()),
-            Some(false) => parts.push("not palindrome".into()),
-            None => {}
-        }
-        match self.cursed {
-            Some(true) => parts.push("cursed".into()),
-            Some(false) => parts.push("not cursed".into()),
-            None => {}
+        for (state, name) in [(self.palindrome, "palindrome"), (self.cursed, "cursed")] {
+            match state {
+                Tri::Any => {}
+                Tri::Yes => parts.push(name.into()),
+                Tri::No => parts.push(format!("not {name}")),
+            }
         }
         for (status, must) in &self.status {
             parts.push(format!("{}{}", if *must { "" } else { "not " }, status.name()));
@@ -405,8 +475,6 @@ pub(crate) enum Sort {
     /// Rating (letter points + 1.5 x length), highest first
     #[default]
     Rating,
-    /// Word strength budget, strongest first
-    Budget,
     /// Value of the filtered stat, highest first
     Stat,
     /// Letter points, highest first
@@ -420,7 +488,6 @@ impl Sort {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Sort::Rating => "rating",
-            Sort::Budget => "budget",
             Sort::Stat => "stat value",
             Sort::Points => "points",
             Sort::Length => "length",

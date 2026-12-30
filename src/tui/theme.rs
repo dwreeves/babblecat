@@ -3,8 +3,11 @@
 use crate::data::{self, Kind, Marks, Rgb, Styled, Tone};
 use crate::level::{Goal, GoalKind, MASTERED};
 use crate::semantic::PER_MOD_MAX;
+use ratatui::Frame;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph};
 
 /// The game's highlight for a stat that beats the standard building.
 pub(super) const ORANGE: Color = rgb(data::ORANGE);
@@ -19,6 +22,65 @@ pub(super) fn dim() -> Style {
     Style::new().add_modifier(Modifier::DIM)
 }
 
+/// A pane of the browser: its border steps back, what is written on it does not.
+pub(super) fn pane() -> Block<'static> {
+    Block::bordered().border_style(dim()).title_style(Style::new().remove_modifier(Modifier::DIM))
+}
+
+/// The face of a button. Fixed colors, so the buttons read the same on a
+/// light or dark terminal.
+pub(super) fn button() -> Style {
+    Style::new().fg(Color::Rgb(15, 23, 42)).bg(Color::Rgb(203, 213, 225))
+}
+
+/// The style of a row: reversed when the cursor is on it.
+pub(super) fn cursor(on: bool) -> Style {
+    if on { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() }
+}
+
+/// Something that went wrong, or is worse than it might be.
+pub(super) fn error() -> Style {
+    Style::new().fg(Color::Red)
+}
+
+/// The face of an arrow that says there is more to scroll to.
+pub(super) fn arrow() -> Style {
+    Style::new()
+        .bg(Color::DarkGray)
+        .fg(Color::White)
+        .remove_modifier(Modifier::DIM)
+        .add_modifier(Modifier::BOLD)
+}
+
+/// Arrows in the middle of the top and bottom rows of `edge`, for what is
+/// scrolled off above and below: neither when there is nothing more that way.
+pub(super) fn scroll_marks(f: &mut Frame, edge: Rect, up: bool, down: bool) {
+    marks_on(f, edge, up, down, arrow());
+}
+
+/// The same on the frame of a modal, in the frame's own color.
+pub(super) fn modal_marks(f: &mut Frame, edge: Rect, up: bool, down: bool) {
+    let face = Style::new().bg(TEAL).fg(Color::Rgb(15, 23, 42)).remove_modifier(Modifier::DIM);
+    marks_on(f, edge, up, down, face.add_modifier(Modifier::BOLD));
+}
+
+fn marks_on(f: &mut Frame, edge: Rect, up: bool, down: bool, face: Style) {
+    let x = edge.x + edge.width.saturating_sub(3) / 2;
+    let mut mark = |show: bool, y: u16, text: &'static str| {
+        let at = Rect::new(x, y, 3, 1).intersection(f.area());
+        if show && edge.height >= 2 {
+            f.render_widget(Paragraph::new(text).style(face), at);
+        }
+    };
+    mark(up, edge.y, " \u{25b2} ");
+    mark(down, edge.bottom().saturating_sub(1), " \u{25bc} ");
+}
+
+/// The rows just outside `inner`, above and below: where its arrows go.
+pub(super) fn around(inner: Rect) -> Rect {
+    Rect { y: inner.y.saturating_sub(1), height: inner.height + 2, ..inner }
+}
+
 pub(super) fn accent() -> Style {
     Style::new().fg(Color::Yellow)
 }
@@ -26,11 +88,13 @@ pub(super) fn accent() -> Style {
 /// The border of a modal and of the text box being typed in: a teal that reads on dark and
 /// light terminals alike, and that nothing else uses.
 pub(super) fn typing() -> Style {
-    Style::new().fg(Color::Rgb(20, 184, 166))
+    Style::new().fg(TEAL)
 }
 
+const TEAL: Color = Color::Rgb(20, 184, 166);
+
 /// The game's color for its mastery star.
-const MASTERY: Color = Color::Rgb(135, 117, 231);
+pub(super) const MASTERY: Color = Color::Rgb(135, 117, 231);
 
 /// What the save says about a word, as the three cells of the list's marks
 /// column: a heart for a favorite, a dot for unlocked (a small one for merely
@@ -139,7 +203,7 @@ pub(super) fn styled(text: &Styled, tones: bool) -> Line<'static> {
             Tone::Label => dim(),
             Tone::Plain => Style::new(),
             Tone::Buffed => changed(),
-            Tone::Worse => Style::new().fg(Color::Red),
+            Tone::Worse => error(),
             Tone::Good => Style::new().fg(Color::Green),
         };
         Span::styled(piece.text.clone(), style)

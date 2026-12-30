@@ -92,5 +92,6 @@ pub(super) fn glyph_lines(unit: &Unit) -> Vec<Line<'static>> {
 pub(super) fn glyph_small(unit: &Unit) -> Vec<Line<'static>> {
     let style = Style::new().fg(rgb(unit.color));
     let letter: String = unit.word.chars().take(1).collect();
-    big_text(&letter).into_iter().map(|row| Line::styled(row, style)).collect()
+    // Colored span by span: a split's card takes the spans and leaves the line.
+    big_text(&letter).into_iter().map(|row| Line::from(Span::styled(row, style))).collect()
 }

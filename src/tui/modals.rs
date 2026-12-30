@@ -3,16 +3,15 @@
 use super::draw::Button;
 use super::glyph::{big_text, glyph_lines};
 use super::layout::{Window, cells, scrolled, wrap_around};
-use super::search::{Choice, FIELDS, Field, FieldView, Mark, SEARCH_ROWS, STAT_COLUMNS};
+use super::search::{FIELDS, Field, FieldView, Mark, Pick, SEARCH_ROWS, STAT_COLUMNS};
 use super::table::WordTable;
-use super::theme::{ORANGE, changed, dim, styled, typing};
-use super::{Action, App, Pane, Popup, SORTS};
-use crate::data::LOADOUT_MAX;
+use super::theme::{self, ORANGE, changed, dim, pane, styled, typing};
+use super::tiles::{DOWN_MOST, Fit, TILE_ROWS, Tiles, width_of};
+use super::{Action, App, OPTIONS, Pane, Popup, SORTS, Step, Typed};
 use crate::data::{Unit, stat_name};
-use crate::filter::Rules;
+use crate::filter::{Rules, Tri};
 use crate::level::Level;
 use crate::split::SplitSort;
-use crate::store::{RELATIVE_STATS_NOTE, SPELLING_COLUMNS};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -20,16 +19,15 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
 
-const CLOSE: Button = Button::new("Close", "Esc", Action::Close);
+/// The width of a word's details beside the grid of used words, and the least they are squeezed to.
+const DETAILS: u16 = 52;
+const DETAILS_LEAST: u16 = 24;
+
+pub(super) const CLOSE: Button = Button::new("Close", "Esc", Action::Close);
 
 /// Where a modal's buttons go: its last line, indented by one.
-fn button_row(inner: Rect) -> Rect {
+pub(super) fn button_row(inner: Rect) -> Rect {
     Rect::new(inner.x + 1, inner.bottom().saturating_sub(1), inner.width.saturating_sub(1), 1)
-}
-
-/// The style of a row: reversed when the cursor is on it.
-fn cursor_style(on: bool) -> Style {
-    if on { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() }
 }
 
 /// The mark of a tick box.
@@ -46,9 +44,11 @@ impl App {
             area.width.saturating_sub(4).min(126),
             area.height.saturating_sub(2).min(40),
         );
+        self.scrolls.add(inner, Pane::LevelModal);
         let input = Rect::new(inner.x, inner.y, inner.width.min(40), 3).intersection(inner);
         let block = Block::bordered().border_style(typing());
         Self::text_box(f, input, block, &self.level_modal.input, Style::new(), !self.confirm_quit);
+        self.scrolls.add(input, Self::field_pane(Typed::Level, input));
         self.buttons(
             f,
             button_row(inner),
@@ -75,7 +75,7 @@ impl App {
         if let Some(problem) = self.db.level_problem(typed) {
             let at =
                 Rect::new(inner.x + 1, inner.y + 4, inner.width.saturating_sub(2), 2).intersection(inner);
-            let style = Style::new().fg(Color::Red);
+            let style = theme::error();
             f.render_widget(Paragraph::new(problem).style(style).wrap(Wrap { trim: true }), at);
             return;
         }
@@ -103,11 +103,7 @@ impl App {
                 }
             }
         }
-        if hidden > 0 {
-            let more = Rect::new(inner.x + 1, inner.bottom(), 17, 1).intersection(area);
-            f.render_widget(Paragraph::new(" scroll for more "), more);
-        }
-        self.scrolls.add(inner, Pane::LevelModal);
+        theme::scroll_marks(f, theme::around(page), skip > 0, skip < hidden);
     }
 
     pub(super) fn draw_search(&mut self, f: &mut Frame) {
@@ -159,10 +155,8 @@ impl App {
                 );
             }
         }
-        if hidden > 0 {
-            let more = Rect::new(inner.x + 1, inner.bottom(), 17, 1).intersection(f.area());
-            f.render_widget(Paragraph::new(" scroll for more "), more);
-        }
+        let (above, below) = (self.form.offset > 0, self.form.offset < usize::from(hidden));
+        theme::modal_marks(f, theme::around(inner), above, below);
         let copy = if self.copied.is_some() { "Copied" } else { "Copy" };
         self.buttons(
             f,
@@ -188,12 +182,16 @@ impl App {
             spans.push(Span::raw("<  "));
             spans.push(Span::styled(format!("{value:<12}"), if set { changed() } else { Style::new() }));
             spans.push(Span::raw("  >"));
-            self.hits.add(Rect::new(area.x + VALUE_AT - 1, area.y, 4, 1), Action::SearchAdjust(row, false));
-            self.hits.add(Rect::new(area.x + VALUE_AT + 17, area.y, 4, 1), Action::SearchAdjust(row, true));
+            self.hits
+                .add(Rect::new(area.x + VALUE_AT - 1, area.y, 4, 1), Action::SearchAdjust(row, Step::Back));
+            self.hits.add(
+                Rect::new(area.x + VALUE_AT + 17, area.y, 4, 1),
+                Action::SearchAdjust(row, Step::Forward),
+            );
         }
         let mut x = area.x + VALUE_AT;
         let mut first_radio = true;
-        for (n, Choice { label, mark }) in choices.into_iter().enumerate() {
+        for (n, Pick { label, mark }) in choices.into_iter().enumerate() {
             // A radio group's first choice is its default; anything else stands out.
             let default = matches!(mark, Mark::Radio(_)) && first_radio;
             if matches!(mark, Mark::Radio(_)) {
@@ -204,11 +202,9 @@ impl App {
                 Mark::Radio(true) if default => ("(o)", Style::new()),
                 Mark::Radio(true) => ("(o)", changed()),
                 Mark::Radio(false) => ("( )", Style::new()),
-                Mark::Tick(Some(true)) => ("[\u{2713}]", changed()),
-                Mark::Tick(Some(false)) => {
-                    ("[\u{2717}]", Style::new().fg(Color::Red).add_modifier(Modifier::BOLD))
-                }
-                Mark::Tick(None) => ("[ ]", Style::new()),
+                Mark::Tick(Tri::Yes) => ("[\u{2713}]", changed()),
+                Mark::Tick(Tri::No) => ("[\u{2717}]", theme::error().add_modifier(Modifier::BOLD)),
+                Mark::Tick(Tri::Any) => ("[ ]", Style::new()),
             };
             let text = format!("{shown} {label}");
             let w = cells(text.chars().count());
@@ -217,7 +213,10 @@ impl App {
             self.hits.add(Rect::new(x, area.y, w, 1).intersection(area), Action::SearchPick(row, n));
             x += w + 2;
         }
-        f.render_widget(Paragraph::new(Line::from(spans)).style(cursor_style(row == self.form.cursor)), area);
+        f.render_widget(
+            Paragraph::new(Line::from(spans)).style(theme::cursor(row == self.form.cursor)),
+            area,
+        );
     }
 
     /// The tick boxes of the stats a word can be required to have, from row `top` of the page.
@@ -233,22 +232,37 @@ impl App {
             let label = if name == "harvest_range" { "Hrv Range".into() } else { stat_name(name) };
             let text = format!(" [{}] {label}", tick(on));
             let style = if on { changed() } else { Style::new() };
-            let style = style.patch(cursor_style(SEARCH_ROWS + i == self.form.cursor));
+            let style = style.patch(theme::cursor(SEARCH_ROWS + i == self.form.cursor));
             f.render_widget(Paragraph::new(text).style(style), cell);
             self.hits.add(cell, Action::StatToggle(i));
         }
     }
 
     pub(super) fn draw_options(&mut self, f: &mut Frame) {
-        let inner = self.modal(f, " Options ".into(), 44, 5);
-        let row = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(1), 1).intersection(inner);
-        let text = format!("[{}] Budget column", tick(self.show_budget));
-        let style = cursor_style(true);
-        f.render_widget(
-            Paragraph::new(text).style(if self.show_budget { style.fg(ORANGE) } else { style }),
-            row,
-        );
-        self.hits.add(row, Action::ToggleBudget);
+        let inner = self.modal(f, " Options ".into(), 44, 16);
+        let line = |y: u16| Rect::new(inner.x + 1, y, inner.width.saturating_sub(1), 1).intersection(inner);
+        let view = |grid: bool| if grid { "Grid" } else { "Table" };
+        // Each is one of a few, under the name of what it is of.
+        let (mut y, mut last) = (inner.y, "");
+        for (n, option) in OPTIONS.into_iter().enumerate() {
+            let (of, on, name) = match option {
+                Action::LoadoutGrid(grid) => ("Loadout", grid == self.grid, view(grid)),
+                Action::UsedGrid(grid) => ("Used words", grid == self.grid_used, view(grid)),
+                Action::Look(look) => ("Rack", look == self.rack_look, look.label()),
+                _ => continue,
+            };
+            if of != last {
+                y += u16::from(!last.is_empty());
+                f.render_widget(Paragraph::new(of).style(dim()), line(y));
+                (y, last) = (y + 1, of);
+            }
+            let row = line(y);
+            y += 1;
+            let style = theme::cursor(n == self.options_cursor);
+            let text = format!("[{}] {name}", tick(on));
+            f.render_widget(Paragraph::new(text).style(if on { style.fg(ORANGE) } else { style }), row);
+            self.hits.add(row, option);
+        }
         self.buttons(f, button_row(inner), &[CLOSE]);
     }
 
@@ -269,7 +283,7 @@ impl App {
             rows.push((after, format!("[{}] Only words with a bonus", tick(self.built.only))));
         }
         for (row, (y, text)) in rows.into_iter().enumerate() {
-            f.render_widget(Paragraph::new(text).style(cursor_style(row == self.sort_cursor)), line(y));
+            f.render_widget(Paragraph::new(text).style(theme::cursor(row == self.sort_cursor)), line(y));
             let action = self.view_action(row);
             self.hits.add(line(y), action);
         }
@@ -277,165 +291,112 @@ impl App {
     }
 
     pub(super) fn draw_used(&mut self, f: &mut Frame) {
-        // The loadout's modal is the same list and box over its own words.
-        let loadout = self.on_loadout();
-        let (words, modal) = if loadout {
-            (self.built.loadout.clone(), &self.loadout_modal)
-        } else {
-            (self.built.used.clone(), &self.used_modal)
-        };
-        let (cursor, field) = (modal.cursor, modal.input.clone());
+        let words = self.built.used.clone();
+        let (cursor, field) = (self.used_modal.cursor, self.used_modal.input.clone());
         let count = words.len();
-        // The loadout always shows its five slots; the used words grow with the list.
-        let slots = if loadout { LOADOUT_MAX } else { count };
-        let h = cells(slots).saturating_add(9).clamp(11, f.area().height.saturating_sub(4).max(11));
-        let title = if loadout {
-            format!(" Loadout ({count}/{LOADOUT_MAX}) ")
+        let (area, grid) = (f.area(), self.grid_used);
+        // The grid may be as large as its largest page, with a word's details beside it.
+        let w = if grid { area.width.saturating_sub(4).min(width_of(4, true) + DETAILS + 4) } else { 112 };
+        let within = w.min(area.width).saturating_sub(2);
+        // The details narrow before they go: they stay while the words keep a column.
+        let (wanted, words_least) = if grid { (DETAILS, width_of(1, true) + 2) } else { (within / 2, 34) };
+        let half = wanted.min(within / 2).min(within.saturating_sub(words_least));
+        let half = if half >= DETAILS_LEAST { half } else { 0 };
+        let rows = if grid {
+            let fit = Fit::of(within.saturating_sub(half + 2), DOWN_MOST * TILE_ROWS, count);
+            cells(count.div_ceil(fit.across)).clamp(1, DOWN_MOST) * TILE_ROWS
         } else {
-            format!(" Used words ({count}) ")
+            cells(count)
         };
-        let inner = self.modal(f, title, 90, h);
-        self.scrolls.add(inner, Pane::UsedModal);
-        // Any word can be added by name; the loadout takes only buildings, and says why not.
+        // Tall enough for a word's details beside them.
+        let most = area.height.saturating_sub(if grid { 2 } else { 4 }).max(22);
+        let h = rows.saturating_add(9).clamp(22, most);
+        let inner = self.modal(f, format!(" Used words ({count}) "), w, h);
+        self.scrolls.add(inner, Pane::WordsModal);
+        // Any word can be added by name.
         let typed = field.as_str();
-        let input = Rect::new(inner.x, inner.y, inner.width.min(40), 3).intersection(inner);
-        let problem = match (typed.is_empty(), loadout) {
-            (true, _) => None,
-            (false, true) => self.loadout_problem(typed),
-            (false, false) => self.db.get(typed).is_none().then_some("not a word"),
-        };
-        let style = if problem.is_none() { Style::new() } else { Style::new().fg(Color::Red) };
-        let mut block = Block::bordered().title("Add word").border_style(typing());
-        // The game only brings unlocked buildings; here it is a warning, not a bar.
-        let locked = loadout
-            && problem.is_none()
-            && !typed.is_empty()
-            && !self.db.save.is_empty()
-            && !self.db.save.marks(&typed.to_lowercase()).unlocked;
+        // The box gives way to the details beside it.
+        let input =
+            Rect::new(inner.x, inner.y, inner.width.saturating_sub(half).min(40), 3).intersection(inner);
+        let problem = (!typed.is_empty() && self.db.get(typed).is_none()).then_some("not a word");
+        let style = if problem.is_none() { Style::new() } else { theme::error() };
+        let mut block = Block::bordered().title(" Add word ").border_style(typing());
         if let Some(problem) = problem {
-            block = block.title_bottom(Line::styled(problem, Style::new().fg(Color::Red)));
-        } else if locked {
-            block = block.title_bottom(Line::styled("not unlocked", Style::new().fg(Color::Yellow)));
+            block = block.title_bottom(Line::styled(problem, theme::error()));
         }
         Self::text_box(f, input, block, &field, style, !self.confirm_quit);
+        self.scrolls.add(input, Self::field_pane(Typed::Used, input));
         let inner = Rect { y: inner.y + 3, height: inner.height.saturating_sub(3), ..inner };
+        // The words on the left, and on the right what the one under the cursor is.
+        let half = half.min(inner.width);
+        // Without the details, the word under the cursor is told in a line under the tiles.
+        let told = words.get(cursor).copied().filter(|_| grid && half == 0);
         let list = Rect {
             x: inner.x + 1,
-            width: inner.width.saturating_sub(2),
-            height: inner.height.saturating_sub(2),
+            width: (inner.width - half).saturating_sub(2),
+            height: inner.height.saturating_sub(if told.is_some() { 3 } else { 2 }),
             ..inner
         };
-        let page = WordTable::page(list);
-        let table = WordTable {
-            ids: &words,
-            offset: cursor.saturating_sub(page.saturating_sub(1)),
-            selected: Some(cursor),
-            partners: None,
-            budget: self.show_budget,
-            need: None,
-            built_fits: None,
-            level: self.level.as_ref().filter(|_| loadout),
-        };
-        for (n, row) in table.render(&self.db, f, list) {
-            self.hits.add(row, Action::UsedRow(n));
+        let under = Rect { y: list.bottom(), height: 1, ..list }.intersection(inner);
+        if let Some(id) = told {
+            f.render_widget(Paragraph::new(self.word_blurb(id)), Rect { x: inner.x, ..under });
         }
-        // The loadout's free slots.
-        for y in (list.y + 1..list.bottom()).skip(count).take(slots.saturating_sub(count)) {
-            f.render_widget(Paragraph::new("\u{2014}").style(dim()), Rect::new(list.x, y, list.width, 1));
+        if let Some(&id) = words.get(cursor).filter(|_| half > 0) {
+            let side =
+                Rect { x: inner.right() - half, y: inner.y - 3, width: half, height: inner.height + 1 };
+            // The word opens on its own, with its bonuses and splits.
+            let larger = self.larger(side.x + 10, side, Action::Tile(cursor));
+            let block = pane().title(Line::from(vec![Span::raw(" Details "), larger, Span::raw(" ")]));
+            let within = block.inner(side);
+            f.render_widget(block, side);
+            // The wheel over them scrolls them, not the words.
+            self.scrolls.add(side, Pane::UsedDetail);
+            if self.used_modal.detail.unit != Some(id) {
+                self.used_modal.detail = super::Detail { offset: 0, unit: Some(id) };
+            }
+            let (offset, more) = self.draw_word(f, within, id, self.used_modal.detail.offset);
+            self.used_modal.detail.offset = offset;
+            theme::scroll_marks(f, side, offset > 0, more);
+        }
+        let shown = if grid {
+            // A page of tiles, a line down from the box.
+            let page = Rect { y: list.y + 1, height: list.height.saturating_sub(1), ..list };
+            let tiles = Tiles { ids: &words, slots: 0, selected: cursor, level: None };
+            let shown = tiles.render(self, f, page);
+            shown.count(f, under);
+            (self.used_modal.across, self.used_modal.down) = (shown.fit.across, shown.fit.down);
+            shown
+                .tiles
+                .into_iter()
+                .map(|(n, at, tile)| (n, at, if tile { Action::Tile(n) } else { Action::UsedRow(n) }))
+                .collect::<Vec<_>>()
+        } else {
+            let list = Rect { y: list.y + 1, height: list.height.saturating_sub(1), ..list };
+            let page = WordTable::page(list);
+            let table = WordTable {
+                offset: cursor.saturating_sub(page.saturating_sub(1)),
+                selected: Some(cursor),
+                ..WordTable::new(&words)
+            };
+            table.render(&self.db, f, list).into_iter().map(|(n, at)| (n, at, Action::UsedRow(n))).collect()
+        };
+        for (_, row, action) in shown {
+            self.hits.add(row, action);
         }
         self.buttons(
             f,
             button_row(inner),
             &[
-                Button::new("Add", "Enter", Action::UsedAdd),
+                if typed.is_empty() && count > 0 {
+                    Button::new("Details", "Enter", Action::Tile(cursor))
+                } else {
+                    Button::new("Add", "Enter", Action::UsedAdd)
+                },
                 Button::new("Remove selected", "Del", Action::UsedRemove),
                 Button::new("Clear all", "^X", Action::UsedClear),
                 CLOSE,
             ],
         );
-    }
-
-    pub(super) fn draw_help(&mut self, f: &mut Frame) {
-        let bold = Style::new().add_modifier(Modifier::BOLD);
-        let lines = vec![
-            Line::styled("Boxes", bold),
-            Line::from("Rack                empty searches every word"),
-            Line::from("Off by              letters a word may need beyond the rack, shown in yellow"),
-            Line::from(
-                "Pattern             * any letters, ? one letter; several, by commas or spaces: any of them",
-            ),
-            Line::from("Build word adds the selected word to Used and takes its letters off the rack."),
-            Line::from(
-                "Rack mode           the ways to spend the rack on several words; \u{2b51} uses every letter",
-            ),
-            Line::from(
-                "                    there each pattern asks for a word of its own, and Condition for one word",
-            ),
-            Line::from(
-                "Lock                under a split's word: only the splits with it; Build builds that word",
-            ),
-            Line::from("Shift+Up/Down       scroll Details"),
-            Line::from(
-                "Click a word        in Details or the bonuses: opens it on its own; a split's row opens the split",
-            ),
-            Line::from(
-                "                    there, Left and Right go back and forward through what it has shown",
-            ),
-            Line::from(
-                "\u{2197}                   after a table's name: opens the table larger; Enter opens the row",
-            ),
-            Line::from(
-                "Shift+Left/Right    under Details: the word's semantic bonuses, or the rack splits that use it",
-            ),
-            Line::from(
-                "Loadout             up to 5 buildings brought into each level; starts as the game's last",
-            ),
-            Line::default(),
-            Line::styled("Your save", bold),
-            Line::from(
-                "\u{2665} favorite   \u{25cf} unlocked   \u{00b7} known   \u{2b51} mastered   \u{2b52} partially mastered",
-            ),
-            Line::default(),
-            Line::styled("Semantic Bonuses status", bold),
-            Line::from("built      already built"),
-            Line::from("playable   the rack spells it and the level allows it"),
-            Line::from("unplayable the level allows it, the rack can't spell it; nearest misses first"),
-            Line::from("restricted the level's rules forbid it"),
-            Line::default(),
-            Line::styled("Numbers", bold),
-            Line::from(
-                "Orange is better than the standard building, red is worse. Values are before talents.",
-            ),
-            Line::default(),
-            Line::styled("Condition box", bold),
-            Line::from("Any SQL condition over the word table. Examples:"),
-            Line::from("  doubled >= 2                      two different letters each used twice"),
-            Line::from("  len >= 6 and consonants <= 2      long words with few consonants"),
-            Line::from("  vowels = 0                        no A, E, I, O or U"),
-            Line::from("  pierce > 5 or splash is not null  by effect"),
-            Line::styled("Spelling columns", dim()),
-            Line::from(SPELLING_COLUMNS),
-            Line::styled("Stat columns (empty when a word lacks the stat)", dim()),
-            Line::from(self.store.stat_column_list()),
-            Line::from(RELATIVE_STATS_NOTE),
-        ];
-        let area = f.area();
-        let inner = self.modal(f, " Help ".into(), 110, area.height.saturating_sub(2));
-        // A click anywhere closes it, like any key but the arrows.
-        self.hits.add(area, Action::Close);
-        self.scrolls.add(inner, Pane::HelpModal);
-        let page = Rect { height: inner.height.saturating_sub(1), ..inner };
-        let width = usize::from(page.width.max(1));
-        let lines = wrap_around(lines, width, 0, width);
-        // Scrolling stops at the end of the text.
-        let hidden = lines.len().saturating_sub(usize::from(page.height));
-        self.help_offset = self.help_offset.min(hidden);
-        f.render_widget(Paragraph::new(lines).scroll((cells(self.help_offset), 0)), page);
-        if hidden > 0 {
-            let more = Rect::new(inner.x + 1, inner.bottom(), 17, 1).intersection(area);
-            f.render_widget(Paragraph::new(" scroll for more "), more);
-        }
-        self.buttons(f, button_row(inner), &[CLOSE]);
     }
 
     /// The question ^C asks, on top of whatever is open.

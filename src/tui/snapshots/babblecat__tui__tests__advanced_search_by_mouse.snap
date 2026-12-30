@@ -2,18 +2,18 @@
 source: src/tui/tests.rs
 expression: screen(&mut app)
 ---
-┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
-│                                  ││         ││                      ││                                                                             │
-└──────────────────────────────┌ Advanced search ─────────────────────────────────────────────────────────────────────┐──────────────────────────────┘
- Level: none                   │ Kind                            [ ] tower  [ ] harvester  [ ] mod                    │
- Kind: all   Sort: rating   Sea│ Harvests                        [✓] wood  [✓] ore  [ ] crystal                       │  Matches: 0
- Loadout (0/5):                │ Status                          [ ] known  [ ] unlocked  [ ] favorite                │
- Used (0):                     │                                 [ ] mastered  [ ] partially mastered                 │
-┌ Words ───────────────────────│ Min length                      <  4             >                                   │──────────────────────────────┐
-│Word                     Pts R│ Max length                      <  any           >                                   │                              │
-│                              │ Min letter points               <  0             >                                   │                              │
-│                              │ Valuable letters                <  0             >                                   │                              │
-│                              │   each worth at least           <  2             >                                   │                              │
+
+   Rack
+                               ┌ Advanced search ─────────────────────────────────────────────────────────────────────┐
+┌ Off by ─┐┌ Pattern ──────────│ Kind                            [ ] tower  [ ] harvester  [ ] mod                    │──────────────────────────────┐
+│         ││                   │ Harvests                        [✓] wood  [✓] ore  [ ] crystal                       │                              │
+└─────────┘└───────────────────│ Status                          [ ] known  [ ] unlocked  [ ] favorite                │──────────────────────────────┘
+ Level: none                   │                                 [ ] mastered  [ ] partially mastered                 │
+ Kind: all   Sort: rating   Sea│ Min length                      <  4             >                                   │  Matches: 0
+ Loadout (0/5):                │ Max length                      <  any           >                                   │
+ Used (0):                     │ Min letter points               <  0             >                                   │
+┌ Words ───────────────────────│ Valuable letters                <  0             >                                   │──────────────────────────────┐
+│Word                     Pts R│   each worth at least           <  2             >                                   │                              │
 │                              │ Double letter                   ( ) any  ( ) required  (o) forbidden                 │                              │
 │                              │ Repeated letters                <  0             >                                   │                              │
 │                              │ Starts with                     ( ) any  ( ) vowel  (o) consonant                    │                              │
@@ -22,10 +22,10 @@ expression: screen(&mut app)
 │                              │ Palindrome                      (o) any  ( ) yes  ( ) no                             │                              │
 │                              │ Includes letter                 <  any           >                                   │                              │
 │                              │ Max consonants                  <  any           >                                   │                              │
-│                              │ Max vowels                      <  any           >                                   │──────────────────────────────┘
-│                              │ Cursed                          (o) any  ( ) yes  ( ) no                             │──────────────────────────────┐
-│                              │                                                                                      │                              │
-│                              │ Improves                                                                             │                              │
+│                              │ Max vowels                      <  any           >                                   │                              │
+│                              │ Cursed                          (o) any  ( ) yes  ( ) no                             │                              │
+│                              │                                                                                      │──────────────────────────────┘
+│                              │ Improves                                                                             │──────────────────────────────┐
 │                              │ [ ] Dmg              [ ] Range            [ ] Atk Spd          [ ] HP                │                              │
 │                              │ [ ] Armor            [ ] Harvest          [ ] Hrv Spd          [ ] Hrv Range         │                              │
 │                              │ [ ] Burn Aura        [ ] Multi-Harvest    [✓] Pierce           [ ] Splash            │                              │
@@ -35,5 +35,6 @@ expression: screen(&mut app)
 │                              │                                                                                      │                              │
 │                              │  Copy ^Y   Reset ^X   Close Esc                                                      │                              │
 │                              └──────────────────────────────────────────────────────────────────────────────────────┘                              │
+│                                                                            ││                                                                      │
 └────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
- Build word Enter   Undo ^Z   Rack mode ^S   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   Options ^O   Help ^G   Quit ^Q
+                                  Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit

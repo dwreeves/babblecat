@@ -2,38 +2,39 @@
 source: src/tui/tests.rs
 expression: screen(&mut app)
 ---
-┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
-│                                  ││         ││                      ││                                                                             │
-└──────────────────────────────────┘└─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────┘
- Level: none
- Kind: all   Sort: rating   Search: none   Matches: 20
- Loadout (1/5): SOUP
- Used (0):
-┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ─────────────────────────────────────────────────────────────┐
-│Word                     Pts Rating Bonus Stats                             ││DRILLABILITIES (tower)                                ██████████      │
-│DRILLABILITIES   TWR      17   38.0       HP 140, ARMOR 6                   ││HP:      140                                        ▓▓▓▓████▓▓████    │
-│BANANA           TWR       8   17.0       DMG 13 (-2), ATK SPD 3 (1.37/sec) ││ARMOR:   6                                            ▓▓████▓▓▓▓████  │
-│RETINA           TWR       6 ┌ Loadout (1/5) ─────────────────────────────────────────────────────────────────────────┐             ▓▓████  ▓▓████  │
-│RETAIN           MOD       6 │┌Add word──────────────────────────────┐                                                │             ▓▓████  ▓▓████  │
-│FARM             HRV       9 ││                                      │                                                │             ▓▓████  ████    │
-│AXE              TWR      10 │└──────────────────────────────────────┘                                                │             ██████████      │
-│FRY              MOD ♥·    9 │ Word                     Pts Rating Stats                                              │           ▓▓▓▓▓▓▓▓▓▓        │
-│FIRE             TWR       7 │ SOUP             HRV ♥●⭑   6   12.0 ore, HARVEST 1 (-1), Multi-Harvest 1.54            │                             │
-│FORE             TWR       7 │ —                                                                                      │                             │
-│FINE             MOD       7 │ —                                                                                      │                             │
-│FARE             HRV       7 │ —                                                                                      │                             │
-│STONE            TWR  ●⭒   5 │ —                                                                                      │─────────────────────────────┘
-│MINE             HRV       6 │                                                                                        │─────────────────────────────┐
-│SOUP             HRV ♥●⭑   6 │                                                                                        │ Status     Stats            │
-│BURN             MOD       6 │  Add Enter   Remove selected Del   Clear all ^X   Close Esc                            │                             │
-│DIRE             MOD       5 └────────────────────────────────────────────────────────────────────────────────────────┘                             │
-│HOT              MOD       6   10.5   ⭑   +3.8 Burn Aura                    ││                                                                      │
-│NEW              MOD  ·    6   10.5   ⭑   +.2 Atk Spd                       ││                                                                      │
-│OLD              MOD       4    8.5       x.9 Dmg, +1 Range                 ││                                                                      │
-│TIN              TWR       3    7.5       ARMOR 3                           ││                                                                      │
+
+   Rack
+
+┌ Off by ─┐┌ Patter┌ Loadout (1/5) ───────────────────────────────────────────────────────────────────────────────────────────────┐──────────────────┐
+│         ││       │┌ Find ──────────────────────────┐ Unlocked: 1                                                                │                  │
+└─────────┘└───────││SOUP                            │ Search: none                                                               │──────────────────┘
+ Level: none       │└────────────────────────────────┘                                                                            │
+ Kind: all   Sort: │ ┌──────────────────┐ ┌──────────────────┐    Word                     Pts Rating Stats                       │
+ Loadout (1/5): SOU│ │     ▄█▀▀█▄       │ │                  │  ✓ SOUP             HRV ♥●⭑   6   12.0 ore, HARVEST 1 (-1), Multi- │
+ Used (0):         │ │     ▀██▄         │ │                  │                                                                    │
+┌ Words ───────────│ │     ▄▄ ▀██       │ │                  │                                                                    │──────────────────┐
+│Word              │ │      ▀▀▀▀        │ │                  │                                                                    │  ██████████      │
+│DRILLABILITIES   T│ │ SOUP             │ │                  │                                                                    │▓▓▓▓████▓▓████    │
+│BANANA           T│ └──────────────────┘ └──────────────────┘                                                                    │  ▓▓████▓▓▓▓████  │
+│FARM             H│ ┌──────────────────┐ ┌──────────────────┐                                                                    │  ▓▓████  ▓▓████  │
+│RETAIN           M│ │                  │ │                  │                                                                    │  ▓▓████  ▓▓████  │
+│RETINA           T│ │                  │ │                  │                                                                    │  ▓▓████  ████    │
+│AXE              T│ │                  │ │                  │                                                                    │  ██████████      │
+│FRY              M│ │                  │ │                  │                                                                    │▓▓▓▓▓▓▓▓▓▓        │
+│FARE             H│ │                  │ │                  │                                                                    │                  │
+│FINE             M│ └──────────────────┘ └──────────────────┘                                                                    │                  │
+│FIRE             T│ ┌──────────────────┐                                                                                         │                  │
+│FORE             T│ │                  │                                                                                         │──────────────────┘
+│STONE            T│ │                  │                                                                                         │──────────────────┐
+│BURN             M│ │                  │                                                                                         │ Stats            │
+│MINE             H│ │                  │                                                                                         │                  │
+│SOUP             H│ │                  │                                                                                         │                  │
+│DIRE             M│ └──────────────────┘                                                                                         │                  │
+│HOT              M│ SOUP  harvester  ♥●⭑  6 pts  ore, HARVEST 1 (-1), Multi-Harvest 1.54                                         │                  │
+│NEW              M│                                                                                                              │                  │
+│OLD              M│  Take out Enter   Remove slot Del   Clear all ^X   Advanced search ^R   Close Esc                            │                  │
+│TIN              T└──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                  │
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
-│                                                                            ││                                                                      │
-│                                                                            ││                                                                      │
-└────────────────────────────────────────────────────────────────────────────┘└ Playable: 0  Unplayable: 0  Restricted: 0  Total: 0 ─────────────────┘
- Build word Enter   Undo ^Z   Rack mode ^S   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   Options ^O   Help ^G   Quit ^Q
+└────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
+                                  Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit

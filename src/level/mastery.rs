@@ -8,7 +8,7 @@
 
 use super::random::{rng, stable_seed};
 use super::{Level, Tier, round_to_int};
-use crate::data::{Db, letter_value};
+use crate::data::Db;
 use crate::semantic::{Semantic, Similarities};
 
 /// What a mastery value is when every goal is done.
@@ -38,11 +38,6 @@ pub(crate) struct Goal {
 pub(crate) struct Mastery {
     /// Lowercase, in byte order, one list for each tier.
     tiers: Vec<Vec<String>>,
-}
-
-fn tier_of(word: &str) -> Tier {
-    let points: u32 = word.bytes().map(letter_value).sum();
-    Tier::of_score(points as f32 + 1.5 * word.len() as f32)
 }
 
 /// Whether the game lets a word be mastered: a building that isn't cursed.
@@ -91,7 +86,7 @@ impl Mastery {
     pub(crate) fn new(db: &Db) -> Mastery {
         let mut tiers = vec![Vec::new(); Tier::ALL.len()];
         for unit in db.units().filter(|unit| is_level_word(db, &unit.word)) {
-            if let Some(list) = tiers.get_mut(tier_of(&unit.word).index()) {
+            if let Some(list) = tiers.get_mut(Tier::of_word(&unit.word).index()) {
                 list.push(unit.word.clone());
             }
         }
@@ -145,7 +140,7 @@ impl Mastery {
         if !is_level_word(db, &word) {
             return None;
         }
-        let tier = tier_of(&word);
+        let tier = Tier::of_word(&word);
         let sims = sem.and_then(|sem| sem.similarities(&word));
         let band = self.band(&word, tier, sims.as_ref());
         let mut slots: [Option<&str>; 3] = [None; 3];

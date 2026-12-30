@@ -3,6 +3,7 @@
 use super::App;
 use crate::data::UnitId;
 use crate::filter::{Filter, Rules, Sort};
+use crate::semantic::keep_best;
 use crate::store::PartnerKey;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
@@ -127,7 +128,7 @@ impl App {
                     || p.letters != self.inputs.letters.as_str()
                     || p.rules != self.level_rules()
                     || p.built_version != self.built.version
-                    || (p.data.is_none() && p.error.is_none() && self.index.thresholds().is_some())
+                    || (p.waiting() && self.index.thresholds().is_some())
             }
             None => self.index.sem.is_some(),
         }
@@ -185,10 +186,12 @@ impl App {
         let fraction = |id: &UnitId| fractions.get(id).copied().unwrap_or(0.0);
         // Biggest bonus first, then the stronger word.
         let rank = |a: &UnitId, b: &UnitId| {
-            fraction(b).total_cmp(&fraction(a)).then(self.unit(*b).budget.total_cmp(&self.unit(*a).budget))
+            fraction(b)
+                .total_cmp(&fraction(a))
+                .then(self.unit(*b).rating().total_cmp(&self.unit(*a).rating()))
         };
         let search = |filter: &Filter| -> Result<Vec<UnitId>> {
-            Ok(self.store.search(&self.db, filter, Sort::Budget, Some(key), usize::MAX >> 2)?.ids)
+            Ok(self.store.search(&self.db, filter, Sort::Rating, Some(key), usize::MAX >> 2)?.ids)
         };
 
         // For a mod, the buildings already built come first.
@@ -257,8 +260,7 @@ impl App {
                 };
                 for (partner, fraction) in partners {
                     built.fits.entry(partner).or_default().push(Fit { partner: word, fraction });
-                    let best = built.best.entry(partner).or_insert(0.0);
-                    *best = best.max(fraction);
+                    keep_best(&mut built.best, partner, fraction);
                 }
             }
             for fits in built.fits.values_mut() {

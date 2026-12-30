@@ -2,38 +2,39 @@
 source: src/tui/tests.rs
 expression: screen(&mut app)
 ---
-┌Rack──────────────────────────────┐┌Off by───┐┌Pattern───────────────┐┌Condition────────────────────────────────────────────────────────────────────┐
-│                   ┌ Help ──────────────────────────────────────────────────────────────────────────────────────────────────────┐                   │
-└───────────────────│Boxes                                                                                                       │───────────────────┘
- Level: none        │Rack                empty searches every word                                                               │
- Kind: all   Sort: r│Off by              letters a word may need beyond the rack, shown in yellow                                │
- Loadout (0/5):     │Pattern             * any letters, ? one letter; several, by commas or spaces: any of them                  │
- Used (0):          │Build word adds the selected word to Used and takes its letters off the rack.                               │
-┌ Words ────────────│Rack mode           the ways to spend the rack on several words; ⭑ uses every letter                        │───────────────────┐
-│Word               │                    there each pattern asks for a word of its own, and Condition for one word               │   ██████████      │
-│DRILLABILITIES   TW│Lock                under a split's word: only the splits with it; Build builds that word                   │ ▓▓▓▓████▓▓████    │
-│BANANA           TW│Shift+Up/Down       scroll Details                                                                          │   ▓▓████▓▓▓▓████  │
-│RETINA           TW│Click a word        in Details or the bonuses: opens it on its own; a split's row opens the split           │   ▓▓████  ▓▓████  │
-│RETAIN           MO│                    there, Left and Right go back and forward through what it has shown                     │   ▓▓████  ▓▓████  │
-│FARM             HR│↗                   after a table's name: opens the table larger; Enter opens the row                       │   ▓▓████  ████    │
-│AXE              TW│Shift+Left/Right    under Details: the word's semantic bonuses, or the rack splits that use it              │   ██████████      │
-│FRY              MO│Loadout             up to 5 buildings brought into each level; starts as the game's last                    │ ▓▓▓▓▓▓▓▓▓▓        │
-│FIRE             TW│                                                                                                            │                   │
-│FORE             TW│Your save                                                                                                   │                   │
-│FINE             MO│♥ favorite   ● unlocked   · known   ⭑ mastered   ⭒ partially mastered                                       │                   │
-│FARE             HR│                                                                                                            │                   │
-│STONE            TW│Semantic Bonuses status                                                                                     │───────────────────┘
-│MINE             HR│built      already built                                                                                    │───────────────────┐
-│SOUP             HR│playable   the rack spells it and the level allows it                                                       │  Stats            │
-│BURN             MO│unplayable the level allows it, the rack can't spell it; nearest misses first                               │                   │
-│DIRE             MO│restricted the level's rules forbid it                                                                      │                   │
-│HOT              MO│                                                                                                            │                   │
-│NEW              MO│Numbers                                                                                                     │                   │
-│OLD              MO│Orange is better than the standard building, red is worse. Values are before talents.                       │                   │
-│TIN              TW│                                                                                                            │                   │
-│                   │Condition box                                                                                               │                   │
-│                   │Any SQL condition over the word table. Examples:                                                            │                   │
-│                   │  doubled >= 2                      two different letters each used twice                                   │                   │
-│                   │  len >= 6 and consonants <= 2      long words with few consonants                                          │                   │
-└───────────────────│  Close Esc                                                                                                 │0 ─────────────────┘
- Build word Enter   └─ scroll for more ──────────────────────────────────────────────────────────────────────────────────────────┘elp ^G   Quit ^Q
+
+   Rack                    ┌ Help ────────────────────────────────────────────────────────────────────────────────────────┐
+                           │ Overview   Navigation   Search   About                                                       │
+┌ Off by ─┐┌ Pattern ──────│                                                                                              │──────────────────────────┐
+│         ││               │   Type the letters on your rack. The list shows the words they spell, best first.            │                          │
+└─────────┘└───────────────│                                                                                              │──────────────────────────┘
+ Level: none               │ Boxes                                                                                        │
+ Kind: all   Sort: rating  │   Rack              your letters; empty lists every word                                     │
+ Loadout (0/5):            │   Off by            letters a word may be short of, shown in yellow                          │
+ Used (0):                 │   Pattern           letters the word must have                                               │
+┌ Words ───────────────────│   Condition         a rule of your own                                                       │──────────────────────────┐
+│Word                     P│                                                                                              │          ██████████      │
+│DRILLABILITIES   TWR      │ Numbers                                                                                      │        ▓▓▓▓████▓▓████    │
+│BANANA           TWR      │   Orange            better than the standard building                                        │          ▓▓████▓▓▓▓████  │
+│FARM             HRV      │   Red               worse                                                                    │          ▓▓████  ▓▓████  │
+│RETAIN           MOD      │                     all before talents                                                       │          ▓▓████  ▓▓████  │
+│RETINA           TWR      │                                                                                              │          ▓▓████  ████    │
+│AXE              TWR      │ Your save                                                                                    │          ██████████      │
+│FRY              MOD ♥·   │   ♥                 favorite                                                                 │        ▓▓▓▓▓▓▓▓▓▓        │
+│FARE             HRV      │   ●                 unlocked                                                                 │                          │
+│FINE             MOD      │   ·                 known                                                                    │                          │
+│FIRE             TWR      │   ⭑                 mastered                                                                 │                          │
+│FORE             TWR      │   ⭒                 partly mastered                                                          │──────────────────────────┘
+│STONE            TWR  ●⭒  │                                                                                              │──────────────────────────┐
+│BURN             MOD      │ Semantic Bonuses                                                                             │atus     Stats            │
+│MINE             HRV      │   built             already built                                                            │                          │
+│SOUP             HRV ♥●⭑  │   playable          the rack spells it and the level allows it                               │                          │
+│DIRE             MOD      │   unplayable        the level allows it, the rack can't spell it                             │                          │
+│HOT              MOD      │   restricted        the level forbids it                                                     │                          │
+│NEW              MOD  ·   │                                                                                              │                          │
+│OLD              MOD      │ Rack mode                                                                                    │                          │
+│TIN              TWR      │   Splits            ways to spend the rack on several words                                  │                          │
+│                          │                                              ▼                                               │                          │
+│                          │  Close Esc                                                                                   │                          │
+└──────────────────────────└──────────────────────────────────────────────────────────────────────────────────────────────┘──────────────────────────┘
+                                  Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit

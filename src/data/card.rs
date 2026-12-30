@@ -72,15 +72,18 @@ pub(crate) fn stat_name(key: &str) -> String {
         "burn_aura" => "Burn Aura",
         "harvest_aura" => "Harvest Aura",
         "multi_harvest" => "Multi-Harvest",
-        _ => {
-            let mut c = key.chars();
-            return match c.next() {
-                Some(first) => first.to_uppercase().chain(c).collect(),
-                None => String::new(),
-            };
-        }
+        _ => return capitalized(key),
     };
     name.to_string()
+}
+
+/// Text with its first letter a capital.
+pub(crate) fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -118,7 +121,10 @@ fn special_text(name: &str, v: f32) -> String {
 
 /// One stat row of a tower's or harvester's card.
 struct Row {
+    /// As the card heads it.
     label: &'static str,
+    /// The stat it is, as `stat_name` names stats.
+    name: &'static str,
     value: String,
     /// Difference from the standard building.
     delta: f32,
@@ -128,13 +134,17 @@ struct Row {
 }
 
 impl Row {
-    fn new(label: &'static str, value: String, delta: f32) -> Row {
-        Row { label, value, delta, lower_better: false, suffix: "" }
+    fn new(label: &'static str, name: &'static str, value: String, delta: f32) -> Row {
+        Row { label, name, value, delta, lower_better: false, suffix: "" }
     }
 
     /// A row whose value is shown in the game's number format.
-    fn plain(label: &'static str, stat: Measure) -> Row {
-        Row::new(label, fmt(stat.value), stat.delta)
+    fn plain(label: &'static str, name: &'static str, stat: Measure) -> Row {
+        Row::new(label, name, fmt(stat.value), stat.delta)
+    }
+
+    fn health(stat: Measure) -> Row {
+        Row::new("HP", "HP", format!("{:.0}", stat.value), stat.delta)
     }
 
     fn standard(&self) -> bool {
@@ -162,25 +172,29 @@ impl Unit {
                 // The game's attack speed stat: 2 is one shot a second.
                 let speed = 2.0 + t.speed_bonus();
                 let rate = (speed.max(0.01) / 2.0).powf(0.78);
+                let shots = format!("{} ({}/sec)", fmt(speed), num(rate));
                 vec![
-                    Row::new("HP", format!("{:.0}", t.health.value), t.health.delta),
-                    Row::plain("ARMOR", t.armor),
-                    Row::plain("DMG", t.damage),
-                    Row::new("ATK SPD", format!("{} ({}/sec)", fmt(speed), num(rate)), t.speed_bonus()),
-                    Row::plain("RANGE", t.range),
+                    Row::health(t.health),
+                    Row::plain("ARMOR", "Armor", t.armor),
+                    Row::plain("DMG", "Dmg", t.damage),
+                    Row::new("ATK SPD", "Atk Spd", shots, t.speed_bonus()),
+                    Row::plain("RANGE", "Range", t.range),
                 ]
             }
-            Body::Harvester(h) => vec![
-                Row::new("HP", format!("{:.0}", h.health.value), h.health.delta),
-                Row::plain("ARMOR", h.armor),
-                Row::plain("HARVEST", h.amount),
-                Row {
-                    lower_better: true,
-                    suffix: "s",
-                    ..Row::new("INTERVAL", format!("{}s", num(h.interval.value)), h.interval.delta)
-                },
-                Row::plain("RANGE", h.range),
-            ],
+            Body::Harvester(h) => {
+                let every = format!("{}s", num(h.interval.value));
+                vec![
+                    Row::health(h.health),
+                    Row::plain("ARMOR", "Armor", h.armor),
+                    Row::plain("HARVEST", "Harvest", h.amount),
+                    Row {
+                        lower_better: true,
+                        suffix: "s",
+                        ..Row::new("INTERVAL", "Hrv Spd", every, h.interval.delta)
+                    },
+                    Row::plain("RANGE", "Range", h.range),
+                ]
+            }
             _ => Vec::new(),
         }
     }
@@ -254,14 +268,18 @@ impl Unit {
             parts.push(vec![Piece::new(special_text(&s.name, s.value), Tone::Plain)]);
         }
         parts.extend(self.delta_text());
-        let mut out = Vec::new();
-        for (i, part) in parts.into_iter().enumerate() {
-            if i > 0 {
-                out.push(Piece::new(", ", Tone::Label));
-            }
-            out.extend(part);
-        }
-        out
+        parts.join(&Piece::new(", ", Tone::Label))
+    }
+
+    /// What the word is good for, by name alone: the stats it has over the
+    /// standard building, its specials and what it adds as a modifier.
+    pub(crate) fn stat_names(&self) -> Vec<String> {
+        let rows = self.rows();
+        let mut names: Vec<String> =
+            rows.iter().filter(|row| row.buffed()).map(|row| row.name.to_string()).collect();
+        names.extend(self.specials.iter().map(|s| stat_name(&s.name)));
+        names.extend(self.deltas.iter().map(|d| stat_name(&d.stat)));
+        names
     }
 
     /// `summary` as plain text.

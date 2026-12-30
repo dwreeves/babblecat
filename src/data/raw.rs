@@ -1,6 +1,6 @@
 //! The shapes of the game's JSON files, as serde reads them.
 
-use super::unit::{Delta, Special};
+use super::unit::{Delta, Kind, Special};
 use serde::Deserialize;
 
 /// An entry of `units.json`: a word, or the standard building of a kind.
@@ -8,8 +8,7 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct RawUnit {
     pub(super) word: String,
-    pub(super) kind: String,
-    pub(super) budget: f32,
+    pub(super) kind: Kind,
     pub(super) damage: f32,
     pub(super) range: f32,
     pub(super) attack_interval: f32,

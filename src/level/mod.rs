@@ -13,8 +13,8 @@ mod random;
 pub(crate) use mastery::{Goal, GoalKind, MASTERED, Mastery};
 pub(crate) use mods::{Faction, Tier};
 
-use crate::data::letter_value;
-use crate::filter::{Double, Edge, Rules};
+use crate::data::capitalized;
+use crate::filter::{Double, Edge, Rules, Unique};
 use mods::{ALL_MODS, LOADOUT_MODS, Mod, Spec};
 use random::{NetRandom, rng, stable_seed};
 
@@ -39,12 +39,8 @@ pub(crate) struct Level {
     pub(crate) descriptions: Vec<String>,
     /// The modifiers that restrict which words can be played.
     pub(crate) rules: Rules,
-    /// Towers must all start with different letters.
-    pub(crate) unique_tower_letter: bool,
-    /// Each new tower needs a word length no other tower has.
-    pub(crate) unique_tower_len: bool,
-    /// Each new mod needs a word length no other mod has.
-    pub(crate) unique_mod_len: bool,
+    /// The modifiers that restrict which words can be built together.
+    pub(crate) unique: Unique,
     /// What the level asks of the buildings brought into it.
     pub(crate) starters: Starters,
 }
@@ -187,12 +183,7 @@ impl Picks {
 impl Level {
     /// Records a modifier's description, capitalized as the game shows it.
     fn describe(&mut self, text: &str) {
-        let mut chars = text.chars();
-        let text = match chars.next() {
-            Some(c) if c.is_lowercase() => c.to_uppercase().chain(chars).collect(),
-            _ => text.to_string(),
-        };
-        self.descriptions.push(text);
+        self.descriptions.push(capitalized(text));
     }
 
     /// The word rules of a modifier whose description is fixed.
@@ -208,9 +199,9 @@ impl Level {
             Mod::EndVowel => self.rules.end = Edge::Vowel,
             Mod::StartConsonant => self.rules.start = Edge::Consonant,
             Mod::EndConsonant => self.rules.end = Edge::Consonant,
-            Mod::UniqueTowerLetter => self.unique_tower_letter = true,
-            Mod::UniqueTowerLen => self.unique_tower_len = true,
-            Mod::UniqueModLen => self.unique_mod_len = true,
+            Mod::UniqueTowerLetter => self.unique.tower_letter = true,
+            Mod::UniqueTowerLen => self.unique.tower_len = true,
+            Mod::UniqueModLen => self.unique.mod_len = true,
             Mod::StartersSameEnds => self.starters.same_ends = true,
             Mod::StartersStartVowel => self.starters.start_vowel = true,
             Mod::StartersDoubleLetter => self.starters.double_letter = true,
@@ -292,8 +283,7 @@ impl Level {
     /// The level a word makes. Does not check that the word is a valid level name.
     pub(crate) fn of(word: &str) -> Level {
         let word: String = word.chars().filter(char::is_ascii_alphabetic).collect::<String>().to_uppercase();
-        let points: u32 = word.bytes().map(letter_value).sum();
-        let tier = Tier::of_score(points as f32 + 1.5 * word.len() as f32);
+        let tier = Tier::of_word(&word);
         let spec = tier.spec();
         let intensity = spec.intensity;
         let seed = stable_seed(&word);
@@ -305,9 +295,7 @@ impl Level {
             faction,
             descriptions: Vec::new(),
             rules: Rules::default(),
-            unique_tower_letter: false,
-            unique_tower_len: false,
-            unique_mod_len: false,
+            unique: Unique::default(),
             starters: Starters::default(),
             word,
         };

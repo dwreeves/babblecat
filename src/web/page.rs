@@ -201,6 +201,38 @@ fn cell_at(x: f64, y: f64, size: (u16, u16)) -> Option<(u16, u16)> {
         .then_some((column as u16, row as u16))
 }
 
+/// A finger on the screen: the cell it came down on, and where it was when last heeded.
+#[derive(Clone, Copy)]
+struct Finger {
+    at: (u16, u16),
+    x: f64,
+    y: f64,
+    dragged: bool,
+}
+
+/// How far a finger may stray, in pixels, and still have tapped.
+const TAP_SLACK: f64 = 8.0;
+/// How many rows a turn of the wheel scrolls: a drag turns it once for as many.
+const ROWS_A_TURN: f64 = 3.0;
+/// What the hidden box a phone types into is kept holding.
+const HELD: &str = "=";
+
+/// The height of a row of the grid, in pixels.
+fn row_height(size: (u16, u16)) -> Option<f64> {
+    let grid = web_sys::window()?.document()?.get_element_by_id("grid")?;
+    (size.1 > 0).then(|| grid.get_bounding_client_rect().height() / f64::from(size.1))
+}
+
+/// Whether a key was typed into the hidden box, which says so itself: see `run`.
+fn typed_into_box(event: &web_sys::KeyboardEvent) -> bool {
+    let boxed = event.target().is_some_and(|t| t.dyn_into::<web_sys::HtmlInputElement>().is_ok());
+    let plain = !(event.ctrl_key() || event.alt_key() || event.meta_key());
+    let name = event.key();
+    boxed
+        && plain
+        && (name.chars().count() == 1 || matches!(name.as_str(), "Backspace" | "Unidentified" | "Process"))
+}
+
 /// Listens for an event of the page for as long as the page lives.
 fn listen<E: JsCast + 'static>(name: &str, passive: bool, mut heard: impl FnMut(E) + 'static) -> Result<()> {
     let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
@@ -266,26 +298,49 @@ fn paint(buffer: &mut Buffer) {
     }
 }
 
+/// The page's type at its full size, and the fewest columns the browser is
+/// given: on a screen too narrow for those the type shrinks until they fit.
+const TYPE_PX: f64 = 14.0;
+const FEWEST_COLUMNS: f64 = 68.0;
+
+/// The room there is to draw in: what is left of the window above a phone's keyboard.
+fn room(window: &web_sys::Window, body: &web_sys::HtmlElement) -> (f64, f64) {
+    let number = |of: &JsValue, name: &str| js_sys::Reflect::get(of, &name.into()).ok()?.as_f64();
+    let seen = js_sys::Reflect::get(window, &"visualViewport".into()).ok().filter(JsValue::is_object);
+    let seen = seen.and_then(|v| Some((number(&v, "width")?, number(&v, "height")?)));
+    seen.unwrap_or_else(|| {
+        let all = body.get_bounding_client_rect();
+        (all.width(), all.height())
+    })
+}
+
 /// How many cells of the page's type fit the window, measured as ratzilla
-/// measures them to lay its grid out.
+/// measures them to lay its grid out. Sets the size of that type first.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "cells that fit a window")]
 fn fitting() -> Option<Size> {
     let window = web_sys::window()?;
     let document = window.document()?;
     let body = document.body()?;
-    let row = document.create_element("pre").ok()?;
-    row.set_attribute("style", "margin: 0; padding: 0; border: 0; line-height: normal;").ok()?;
-    let cell = document.create_element("span").ok()?;
-    cell.set_inner_html("\u{2588}");
-    cell.set_attribute("style", "display: inline-block; width: 1ch;").ok()?;
-    row.append_child(&cell).ok()?;
-    body.append_child(&row).ok()?;
-    let measured = cell.get_bounding_client_rect();
-    body.remove_child(&row).ok()?;
-    let room = body.get_bounding_client_rect();
-    (measured.width() > 0.0 && measured.height() > 0.0).then(|| {
-        Size::new((room.width() / measured.width()) as u16, (room.height() / measured.height()) as u16)
-    })
+    let (width, height) = room(&window, &body);
+    let measure = |px: f64| {
+        body.style().set_property("font-size", &format!("{px:.2}px")).ok()?;
+        let row = document.create_element("pre").ok()?;
+        row.set_attribute("style", "margin: 0; padding: 0; border: 0; line-height: normal;").ok()?;
+        let cell = document.create_element("span").ok()?;
+        cell.set_inner_html("\u{2588}");
+        cell.set_attribute("style", "display: inline-block; width: 1ch;").ok()?;
+        row.append_child(&cell).ok()?;
+        body.append_child(&row).ok()?;
+        let measured = cell.get_bounding_client_rect();
+        body.remove_child(&row).ok()?;
+        (measured.width() > 0.0 && measured.height() > 0.0).then(|| (measured.width(), measured.height()))
+    };
+    let mut cell = measure(TYPE_PX)?;
+    if width / cell.0 < FEWEST_COLUMNS {
+        // A hair under, so that rounding never leaves a column short.
+        cell = measure(TYPE_PX * width / (cell.0 * FEWEST_COLUMNS) * 0.995)?;
+    }
+    Some(Size::new((width / cell.0) as u16, (height / cell.1) as u16))
 }
 
 /// Ratzilla's grid, saying the size it really has. Its own `size` is a guess
@@ -382,6 +437,9 @@ async fn run() -> Result<()> {
 
     let keys = Rc::clone(&app);
     listen("keydown", false, move |event: web_sys::KeyboardEvent| {
+        if typed_into_box(&event) {
+            return;
+        }
         let Some(key) = key_of(&event) else { return };
         event.prevent_default();
         keys.borrow_mut().key(key);
@@ -390,26 +448,95 @@ async fn run() -> Result<()> {
             drop(window.navigator().clipboard().write_text(&text));
         }
     })?;
-    for (name, kind) in
-        [("mousedown", MouseEventKind::Down(MouseButton::Left)), ("mousemove", MouseEventKind::Moved)]
-    {
-        let (mice, size) = (Rc::clone(&app), Rc::clone(&size));
-        listen(name, true, move |event: web_sys::MouseEvent| {
-            if event.button() != 0 {
+    // A mouse presses and hovers. A finger taps, which is a press once it lifts
+    // without having moved, or drags, which turns the wheel under where it began.
+    let finger: Rc<Cell<Option<Finger>>> = Rc::new(Cell::new(None));
+    for name in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
+        let (mice, size, finger) = (Rc::clone(&app), Rc::clone(&size), Rc::clone(&finger));
+        listen(name, true, move |event: web_sys::PointerEvent| {
+            // The keyboard's button is the page's own.
+            let target = event.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+            if target.is_some_and(|t| t.id() == "keyboard") {
                 return;
             }
-            let at = cell_at(f64::from(event.client_x()), f64::from(event.client_y()), size.get());
-            if let Some((column, row)) = at {
+            let (x, y) = (f64::from(event.client_x()), f64::from(event.client_y()));
+            let send = |kind, (column, row)| {
                 mice.borrow_mut().mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+            };
+            if event.pointer_type() != "touch" {
+                let kind = match event.type_().as_str() {
+                    "pointerdown" if event.button() == 0 => MouseEventKind::Down(MouseButton::Left),
+                    "pointermove" => MouseEventKind::Moved,
+                    _ => return,
+                };
+                if let Some(at) = cell_at(x, y, size.get()) {
+                    send(kind, at);
+                }
+                return;
+            }
+            match (event.type_().as_str(), finger.get()) {
+                ("pointerdown", _) => {
+                    finger.set(cell_at(x, y, size.get()).map(|at| Finger { at, x, y, dragged: false }));
+                }
+                ("pointermove", Some(mut held)) => {
+                    let step = row_height(size.get()).unwrap_or(16.0) * ROWS_A_TURN;
+                    held.dragged |= (x - held.x).abs() > TAP_SLACK || (y - held.y).abs() > TAP_SLACK;
+                    while held.dragged && (y - held.y).abs() >= step {
+                        // The text follows the finger: dragged up, it scrolls down.
+                        let up = y > held.y;
+                        send(if up { MouseEventKind::ScrollUp } else { MouseEventKind::ScrollDown }, held.at);
+                        held.y += if up { step } else { -step };
+                    }
+                    finger.set(Some(held));
+                }
+                ("pointerup", Some(held)) => {
+                    finger.set(None);
+                    if !held.dragged {
+                        send(MouseEventKind::Down(MouseButton::Left), held.at);
+                    }
+                }
+                _ => finger.set(None),
             }
         })?;
     }
+    // A phone's keyboard types into the page's hidden box, and only the box
+    // can say what: its keys have no names. It is kept holding one mark, so
+    // that a backspace too leaves a trace.
+    let typed = Rc::clone(&app);
+    listen("input", true, move |event: web_sys::Event| {
+        let Some(keys) = event.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else {
+            return;
+        };
+        let value = keys.value();
+        keys.set_value(HELD);
+        let mut app = typed.borrow_mut();
+        match value.strip_prefix(HELD) {
+            Some(text) => {
+                for c in text.chars() {
+                    app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                }
+            }
+            None => app.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+        }
+    })?;
+    listen("focusin", true, move |event: web_sys::Event| {
+        if let Some(keys) = event.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+            keys.set_value(HELD);
+        }
+    })?;
     let (wheels, wheel_size) = (Rc::clone(&app), Rc::clone(&size));
     listen("wheel", false, move |event: web_sys::WheelEvent| {
         let at = cell_at(f64::from(event.client_x()), f64::from(event.client_y()), wheel_size.get());
         let Some((column, row)) = at else { return };
         event.prevent_default();
-        let kind = if event.delta_y() < 0.0 { MouseEventKind::ScrollUp } else { MouseEventKind::ScrollDown };
+        // Sideways when it turns more that way than up or down.
+        let (x, y) = (event.delta_x(), event.delta_y());
+        let kind = match (x.abs() > y.abs(), x < 0.0, y < 0.0) {
+            (true, true, _) => MouseEventKind::ScrollLeft,
+            (true, false, _) => MouseEventKind::ScrollRight,
+            (false, _, true) => MouseEventKind::ScrollUp,
+            (false, _, false) => MouseEventKind::ScrollDown,
+        };
         wheels.borrow_mut().mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
     })?;
 

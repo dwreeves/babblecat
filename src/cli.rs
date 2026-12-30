@@ -1,6 +1,6 @@
 //! The command line: argument parsing and the non-interactive commands.
 
-use crate::data::{self, Db, Kind};
+use crate::data::{self, Db, GamePaths, Kind};
 use crate::filter::{self, Double, Edge, Filter, KindFilter, Rules, Sort};
 use crate::level::Level;
 use crate::semantic::{PER_MOD_MAX, Progress, Semantic, Thresholds};
@@ -141,42 +141,36 @@ struct WordsArgs {
 /// Parses the command line and runs the chosen command.
 pub(crate) fn run() -> Result<()> {
     let cli = Cli::parse();
-    // Clearing the cache needs no game to be installed.
-    if let Some(Command::Cache { action: CacheAction::Clear }) = cli.command {
-        return clear_cache();
-    }
-    let mut paths = data::resolve(cli.game_dir.as_deref())?;
-    if cli.no_cache {
-        paths.cache = None;
-    }
-    if cli.save_dir.is_some() {
-        paths.save = cli.save_dir;
-    }
-    if cli.known_only && paths.save.is_none() {
-        bail!("--known-only needs your save, which was not found; pass --save-dir");
-    }
     let known_only = cli.known_only;
+    // Looked for only by the commands that need the game: clearing the cache does not.
+    let paths = || -> Result<GamePaths> {
+        let mut paths = data::resolve(cli.game_dir.as_deref())?;
+        if cli.no_cache {
+            paths.cache = None;
+        }
+        if let Some(dir) = &cli.save_dir {
+            paths.save = Some(dir.clone());
+        }
+        if known_only && paths.save.is_none() {
+            bail!("--known-only needs your save, which was not found; pass --save-dir");
+        }
+        Ok(paths)
+    };
+    let db = || Db::load(paths()?);
     match cli.command {
-        None => tui::run(paths, known_only),
+        None => tui::run(paths()?, known_only),
+        Some(Command::Words(args)) => words(&db()?, &args, known_only),
+        Some(Command::Bonus { word, letters, limit }) => {
+            bonus(&db()?, &word, letters.as_deref(), limit, known_only)
+        }
+        Some(Command::Level { word }) => level(&db()?, &word),
+        Some(Command::Info) => info(&db()?),
+        Some(Command::Cache { action: CacheAction::Clear }) => clear_cache(),
         Some(Command::Web { out, compile_only, no_personalization, port }) => {
             let options = crate::web::site::Options { out, compile_only, no_personalization, port };
-            crate::web::site::run(paths, &options)
+            crate::web::site::run(paths()?, &options)
         }
-        Some(command) => {
-            let db = Db::load(paths)?;
-            match command {
-                Command::Cache { action: CacheAction::Clear } => clear_cache(),
-                Command::Words(args) => words(&db, &args, known_only),
-                Command::Bonus { word, letters, limit } => {
-                    bonus(&db, &word, letters.as_deref(), limit, known_only)
-                }
-                Command::Level { word } => level(&db, &word),
-                Command::Info => info(&db),
-                Command::Check { save } => check(&db, &save),
-                // Handled above: it loads the game its own way.
-                Command::Web { .. } => Ok(()),
-            }
-        }
+        Some(Command::Check { save }) => check(&db()?, &save),
     }
 }
 
@@ -224,7 +218,7 @@ fn words(db: &Db, a: &WordsArgs, known_only: bool) -> Result<()> {
     store.known_only = known_only;
     let found = store.search(db, &filter, a.sort, None, a.limit)?;
     if headings() {
-        println!("{:<16} {:<3} {:>5} {:>7}  Stats", "Word", "", "Pts", "Budget");
+        println!("{:<16} {:<3} {:>5} {:>7}  Stats", "Word", "", "Pts", "Rating");
     }
     for &id in &found.ids {
         let u = &db[id];
@@ -233,7 +227,7 @@ fn words(db: &Db, a: &WordsArgs, known_only: bool) -> Result<()> {
             u.word.to_uppercase(),
             u.kind().short(),
             u.points,
-            u.budget,
+            u.rating(),
             u.effects()
         );
     }
@@ -271,7 +265,7 @@ fn bonus(db: &Db, word: &str, letters: Option<&str>, limit: usize, known_only: b
     store.known_only = known_only;
     let key = PartnerKey::Word(id);
     store.set_partners(key, &map)?;
-    let found = store.search(db, &filter, Sort::Budget, Some(key), limit)?;
+    let found = store.search(db, &filter, Sort::Rating, Some(key), limit)?;
     println!(
         "{} is a {}: {}",
         unit.word.to_uppercase(),
@@ -283,7 +277,7 @@ fn bonus(db: &Db, word: &str, letters: Option<&str>, limit: usize, known_only: b
         }
     );
     if headings() {
-        println!("  {:>5}  {:<16} {:<3} {:>7}  Stats", "Bonus", "Word", "", "Budget");
+        println!("  {:>5}  {:<16} {:<3} {:>7}  Stats", "Bonus", "Word", "", "Rating");
     }
     for id in &found.ids {
         let u = &db[*id];
@@ -292,7 +286,7 @@ fn bonus(db: &Db, word: &str, letters: Option<&str>, limit: usize, known_only: b
             format!("+{:.0}%", map.get(id).copied().unwrap_or(0.0) * PER_MOD_MAX * 100.0),
             u.word.to_uppercase(),
             u.kind().short(),
-            u.budget,
+            u.rating(),
             u.effects()
         );
     }

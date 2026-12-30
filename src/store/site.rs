@@ -7,14 +7,14 @@
 use super::Engine;
 use crate::data::{
     Body, Db, Delta, GamePaths, Harvester, Kind, LetterCounts, Marks, Measure, Op, Rgb, Save, Special, Tower,
-    Unit, letter_value,
+    Unit, word_points,
 };
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
 
-/// How many numbers a word's row of `units` holds: its kind, budget, color
+/// How many numbers a word's row of `units` holds: its kind, color
 /// (three), whether it is cursed and whether a noun mod, then ten of its body.
-pub(super) const NUMBERS: usize = 17;
+pub(super) const NUMBERS: usize = 16;
 
 /// The semantic data in `assets`, by name.
 pub(crate) const VECTORS: &str = "vectors";
@@ -49,7 +49,6 @@ pub(super) fn numbers_of(db: &Db, unit: &Unit) -> [f64; NUMBERS] {
     let mut row = [0.0; NUMBERS];
     let head = [
         kind_code(unit.kind()),
-        f64::from(unit.budget),
         f64::from(r),
         f64::from(g),
         f64::from(b),
@@ -136,40 +135,39 @@ pub(crate) fn read_db(engine: &dyn Engine) -> Result<Db> {
         let measure = |n: usize| Measure { value: single(at(n)), delta: single(at(n + 1)) };
         let body = match whole(at(0)) {
             0 => Body::Tower(Tower {
-                health: measure(7),
-                armor: measure(9),
-                damage: measure(11),
-                range: measure(13),
-                attack_interval: single(at(15)),
+                health: measure(6),
+                armor: measure(8),
+                damage: measure(10),
+                range: measure(12),
+                attack_interval: single(at(14)),
             }),
             1 => Body::Harvester(Harvester {
-                health: measure(7),
-                armor: measure(9),
-                amount: measure(11),
-                interval: measure(13),
-                range: measure(15),
+                health: measure(6),
+                armor: measure(8),
+                amount: measure(10),
+                interval: measure(12),
+                range: measure(14),
                 resources: resources.split(',').filter(|r| !r.is_empty()).map(str::to_string).collect(),
             }),
             2 => Body::Action,
             3 => Body::Quality,
             _ => Body::Other,
         };
-        if at(5) > 0.0 {
+        if at(4) > 0.0 {
             cursed.insert(word.clone());
         }
-        if at(6) > 0.0 {
+        if at(5) > 0.0 {
             noun_mods.insert(word.clone());
         }
         units.push(Unit {
-            points: word.bytes().map(letter_value).sum(),
+            points: word_points(&word),
             counts: LetterCounts::of(&word),
-            budget: single(at(1)),
             body,
             specials: Vec::new(),
             deltas: Vec::new(),
             pos,
             definition,
-            color: Rgb(byte(at(2)), byte(at(3)), byte(at(4))),
+            color: Rgb(byte(at(1)), byte(at(2)), byte(at(3))),
             word,
         });
     }
@@ -246,11 +244,10 @@ mod tests {
             _ => String::new(),
         };
         format!(
-            "{} {:?} {} {} {} {:?} {:?} {:?} {body} {} {} {:?} {}",
+            "{} {:?} {} {} {:?} {:?} {:?} {body} {} {} {:?} {}",
             unit.word,
             unit.kind(),
             unit.points,
-            unit.budget,
             unit.pos,
             unit.definition,
             unit.specials,

@@ -8,6 +8,64 @@ pub(crate) use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+/// Option with an arrow, as some terminals send it (the Mac's own, with
+/// Option as Meta): two escapes and the arrow's letter, which crossterm reads
+/// as Esc and two characters typed. Puts the arrow back in their place, with Alt.
+#[cfg(feature = "native")]
+pub(crate) fn meta_arrows(events: &[Event]) -> Vec<Event> {
+    let pressed = |event: &Event| match event {
+        Event::Key(key) if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => Some(key.code),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(events.len());
+    let mut rest = events;
+    while let [first, tail @ ..] = rest {
+        if let [esc, lead, letter, after @ ..] = rest
+            && pressed(esc) == Some(KeyCode::Esc)
+            && matches!(pressed(lead), Some(KeyCode::Char('[' | 'O')))
+        {
+            let arrow = match pressed(letter) {
+                Some(KeyCode::Char('A')) => Some(KeyCode::Up),
+                Some(KeyCode::Char('B')) => Some(KeyCode::Down),
+                Some(KeyCode::Char('C')) => Some(KeyCode::Right),
+                Some(KeyCode::Char('D')) => Some(KeyCode::Left),
+                _ => None,
+            };
+            if let Some(arrow) = arrow {
+                out.push(Event::Key(KeyEvent::new(arrow, KeyModifiers::ALT)));
+                rest = after;
+                continue;
+            }
+        }
+        out.push(first.clone());
+        rest = tail;
+    }
+    out
+}
+
+#[cfg(feature = "native")]
+use ratatui::crossterm::event::{Event, KeyEventKind};
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_arrows_sent_as_two_escapes() {
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let typed =
+            [key(KeyCode::Char('x')), key(KeyCode::Esc), key(KeyCode::Char('[')), key(KeyCode::Char('B'))];
+        let read = meta_arrows(&typed);
+        assert_eq!(
+            read,
+            [key(KeyCode::Char('x')), Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT))]
+        );
+        // Esc on its own, and brackets typed, are left as they are.
+        let plain = [key(KeyCode::Esc), key(KeyCode::Char('[')), key(KeyCode::Char('x'))];
+        assert_eq!(meta_arrows(&plain), plain);
+    }
+}
+
 #[cfg(not(feature = "native"))]
 pub(crate) use stand_in::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
@@ -90,6 +148,8 @@ mod stand_in {
         Moved,
         ScrollUp,
         ScrollDown,
+        ScrollLeft,
+        ScrollRight,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -13,6 +13,19 @@ pub(super) fn stepped(cursor: usize, delta: isize, len: usize) -> usize {
     cursor.saturating_add_signed(delta).min(len.saturating_sub(1))
 }
 
+/// Where a cursor at `at` of `len` goes by pages of `per`: a page back or
+/// forward to the same place on it, or (`far`) to the first page or the last.
+pub(super) fn paged(at: usize, len: usize, per: usize, forward: bool, far: bool) -> usize {
+    let (per, last) = (per.max(1), len.saturating_sub(1));
+    match (far, forward) {
+        (true, false) => at % per,
+        (true, true) => (last / per * per + at % per).min(last),
+        (false, false) => at.checked_sub(per).unwrap_or(at),
+        (false, true) if at / per < last / per => (at + per).min(last),
+        (false, true) => at,
+    }
+}
+
 /// A length in terminal cells. Anything too long for the screen is cut off there anyway.
 pub(super) fn cells(len: usize) -> u16 {
     u16::try_from(len).unwrap_or(u16::MAX)

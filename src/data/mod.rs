@@ -7,7 +7,7 @@ mod raw;
 mod save;
 mod unit;
 
-pub(crate) use card::{Styled, Tone, stat_name};
+pub(crate) use card::{Styled, Tone, capitalized, stat_name};
 pub(crate) use color::ORANGE;
 pub(crate) use paths::{FileStamp, GamePaths};
 #[cfg(feature = "native")]
@@ -15,6 +15,7 @@ pub(crate) use paths::{cache_dir, resolve};
 pub(crate) use save::{LOADOUT_MAX, Marks, Save};
 pub(crate) use unit::{
     Body, Delta, Harvester, Kind, LetterCounts, Measure, Op, Rgb, Special, Tower, Unit, UnitId, letter_value,
+    rating_of, word_points,
 };
 
 use anyhow::{Context, Result};
@@ -114,7 +115,7 @@ impl Standards {
             ..Standards::default()
         };
         for d in defaults {
-            match Kind::parse(&d.kind) {
+            match d.kind {
                 Kind::Tower => {
                     s.tower_health = d.health;
                     s.tower_armor = d.armor;
@@ -141,7 +142,7 @@ impl Standards {
     /// building of the unit's kind.
     fn body(&self, raw: &mut RawUnit) -> Body {
         let measure = |value: f32, standard: f32| Measure { value, delta: value - standard };
-        match Kind::parse(&raw.kind) {
+        match raw.kind {
             Kind::Tower => Body::Tower(Tower {
                 health: measure(raw.health, self.tower_health),
                 armor: measure(raw.armor, self.tower_armor),
@@ -168,6 +169,22 @@ impl Standards {
             Kind::Action => Body::Action,
             Kind::Quality => Body::Quality,
             Kind::Other => Body::Other,
+        }
+    }
+}
+
+/// A word as it would be the other way about: see `Db::other`.
+pub(crate) enum Counterpart {
+    /// What a mastered word was without its mastery.
+    Plain(Unit),
+    /// What a word would be with mastery.
+    Mastered(Unit),
+}
+
+impl Counterpart {
+    pub(crate) fn unit(&self) -> &Unit {
+        match self {
+            Counterpart::Plain(unit) | Counterpart::Mastered(unit) => unit,
         }
     }
 }
@@ -218,10 +235,9 @@ impl Db {
             UnitId::from_index(units.len()).context("units.json holds too many words")?;
             let (pos, definition) = definitions.remove(&word).unwrap_or_default();
             let mut unit = Unit {
-                points: word.bytes().map(letter_value).sum(),
+                points: word_points(&word),
                 counts: LetterCounts::of(&word),
                 body: standards.body(&mut raw),
-                budget: raw.budget,
                 specials: raw.specials,
                 deltas: raw.deltas,
                 pos,
@@ -276,14 +292,14 @@ impl Db {
 
     /// A word's stats the other way about: a mastered building without its
     /// mastery, and one that can still be mastered with it. `None` for a
-    /// word that can't be mastered. True if it is the mastered that is given.
-    pub(crate) fn other(&self, id: UnitId) -> Option<(Unit, bool)> {
+    /// word that can't be mastered.
+    pub(crate) fn other(&self, id: UnitId) -> Option<Counterpart> {
         if let Some(plain) = self.plain.get(&id) {
-            return Some((plain.clone(), false));
+            return Some(Counterpart::Plain(plain.clone()));
         }
         let unit = &self[id];
         let can = unit.word.len() >= 3 && !self.cursed.contains(&unit.word);
-        unit.mastered().filter(|_| can).map(|unit| (unit, true))
+        unit.mastered().filter(|_| can).map(Counterpart::Mastered)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -394,7 +410,9 @@ mod tests {
         let db = fixture();
         let close = |a: f32, b: f32| (a - b).abs() < 0.001;
         let (stone, unit) = db.get("stone").unwrap();
-        let (Body::Tower(plain), Some((other, true))) = (&unit.body, db.other(stone)) else { panic!() };
+        let (Body::Tower(plain), Some(Counterpart::Mastered(other))) = (&unit.body, db.other(stone)) else {
+            panic!()
+        };
         let Body::Tower(better) = &other.body else { panic!() };
         assert!(close(plain.health.value, 180.0) && close(better.health.value, 212.0));
         assert!(close(better.armor.value, 5.2) && close(better.armor.delta, 4.2));
@@ -406,7 +424,7 @@ mod tests {
         // The save's mastered word is the stronger one, with the other kept.
         let (soup, unit) = db.get("soup").unwrap();
         assert!(close(unit.specials[0].value, 1.54) && close(db.plain(soup).specials[0].value, 1.1));
-        assert!(matches!(db.other(soup), Some((_, false))));
+        assert!(matches!(db.other(soup), Some(Counterpart::Plain(_))));
         assert_eq!(db.mastered().collect::<Vec<_>>(), [soup]);
         // No mastery for a modifier or a cursed word.
         assert!(db.other(db.get("fry").unwrap().0).is_none());

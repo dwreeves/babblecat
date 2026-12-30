@@ -20,6 +20,19 @@ pub(super) struct TextField {
     text: String,
     /// Where typing goes: 0 is before the first character.
     cursor: usize,
+    /// The first character shown, once the wheel has turned the box sideways:
+    /// until the next key, which brings the cursor back into view.
+    scroll: Option<usize>,
+}
+
+/// What a box shows of its text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct View<'a> {
+    pub(super) text: &'a str,
+    /// Where in the whole text the part shown starts.
+    pub(super) start: usize,
+    /// The cursor's column in the box; `None` while it is scrolled out of sight.
+    pub(super) cursor: Option<usize>,
 }
 
 impl Deref for TextField {
@@ -49,6 +62,7 @@ impl TextField {
     pub(super) fn set(&mut self, text: &str) {
         self.text = text.chars().filter(char::is_ascii).collect();
         self.cursor = self.text.len();
+        self.scroll = None;
     }
 
     pub(super) fn clear(&mut self) {
@@ -57,6 +71,7 @@ impl TextField {
 
     /// Types a character at the cursor.
     pub(super) fn insert(&mut self, c: char) {
+        self.scroll = None;
         if c.is_ascii() && !c.is_ascii_control() {
             self.text.insert(self.cursor, c);
             self.cursor += 1;
@@ -65,6 +80,7 @@ impl TextField {
 
     /// Adds text at the end, leaving the cursor where it is in the text.
     pub(super) fn append(&mut self, text: &str) {
+        self.scroll = None;
         let at_end = self.cursor == self.text.len();
         self.text.extend(text.chars().filter(char::is_ascii));
         if at_end {
@@ -75,6 +91,7 @@ impl TextField {
     /// Takes the first `c` out of the text; false if there is none.
     pub(super) fn take(&mut self, c: char) -> bool {
         let Some(at) = self.text.find(c) else { return false };
+        self.scroll = None;
         self.text.remove(at);
         if at < self.cursor {
             self.cursor -= 1;
@@ -133,6 +150,7 @@ impl TextField {
             KeyCode::Char('d') if alt => (self.word_end(), true),
             _ => return Edit::Ignored,
         };
+        self.scroll = None;
         if !delete {
             self.cursor = to;
             return Edit::Moved;
@@ -146,13 +164,25 @@ impl TextField {
         Edit::Changed
     }
 
-    /// The part of the text a box `room` cells wide shows, and the cursor's
-    /// column in it. A text too long for the box scrolls to keep the cursor in view.
-    pub(super) fn view(&self, room: usize) -> (&str, usize) {
-        let len = self.text.len();
-        let start = len.saturating_sub(room).min(self.cursor.saturating_sub(room / 2));
-        let end = (start + room).min(len);
-        (self.text.get(start..end).unwrap_or(""), self.cursor - start)
+    /// The first character a box `room` cells wide shows: a text too long for
+    /// the box scrolls to keep the cursor in view, unless the wheel has turned it.
+    fn start(&self, room: usize) -> usize {
+        let last = self.text.len().saturating_sub(room);
+        self.scroll.map_or(last.min(self.cursor.saturating_sub(room / 2)), |start| start.min(last))
+    }
+
+    /// The part of the text a box `room` cells wide shows, and the cursor's column in it.
+    pub(super) fn view(&self, room: usize) -> View<'_> {
+        let start = self.start(room);
+        let end = (start + room).min(self.text.len());
+        let cursor = self.cursor.checked_sub(start).filter(|&column| column <= room);
+        View { text: self.text.get(start..end).unwrap_or(""), start, cursor }
+    }
+
+    /// Turns the box sideways by `delta` characters, leaving the cursor where it is in the text.
+    pub(super) fn scroll_by(&mut self, delta: isize, room: usize) {
+        let last = self.text.len().saturating_sub(room);
+        self.scroll = Some(self.start(room).saturating_add_signed(delta).min(last));
     }
 }
 
@@ -216,10 +246,28 @@ mod tests {
     fn long_text_scrolls_with_the_cursor() {
         let mut f = TextField::default();
         f.set("abcdefghij");
-        assert_eq!(f.view(20), ("abcdefghij", 10));
+        let seen = |f: &TextField, room| (f.view(room).text.to_string(), f.view(room).cursor);
+        assert_eq!(seen(&f, 20), ("abcdefghij".into(), Some(10)));
         // At the end the box shows the tail.
-        assert_eq!(f.view(4), ("ghij", 4));
+        assert_eq!(seen(&f, 4), ("ghij".into(), Some(4)));
         key(&mut f, KeyCode::Home, KeyModifiers::NONE);
-        assert_eq!(f.view(4), ("abcd", 0));
+        assert_eq!(seen(&f, 4), ("abcd".into(), Some(0)));
+    }
+
+    /// The wheel turns the box and leaves the cursor behind; a key brings it back.
+    #[test]
+    fn the_wheel_turns_the_box() {
+        let mut f = TextField::default();
+        f.set("abcdefghij");
+        f.scroll_by(-3, 4);
+        assert_eq!((f.view(4).text, f.view(4).start, f.view(4).cursor), ("defg", 3, None));
+        // No further than either end.
+        f.scroll_by(-9, 4);
+        assert_eq!(f.view(4).text, "abcd");
+        f.scroll_by(99, 4);
+        assert_eq!((f.view(4).text, f.view(4).cursor), ("ghij", Some(4)));
+        f.scroll_by(-9, 4);
+        f.insert('k');
+        assert_eq!((f.view(4).text, f.cursor), ("hijk", 11));
     }
 }

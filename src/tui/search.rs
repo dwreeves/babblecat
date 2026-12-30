@@ -3,8 +3,8 @@
 //! The form's cursor runs over the fields first and then over the grid of
 //! stat tick boxes, so a cursor of `SEARCH_ROWS + n` is on the `n`th stat.
 
-use super::App;
-use crate::filter::{Double, Edge, Resource, Rules, Status, WordKind, next_state};
+use super::{App, SearchForm, Step};
+use crate::filter::{Choice, Double, Edge, Resource, Status, Tick, Tri, WordKind};
 use crate::store::search_sql;
 
 /// One field of the form.
@@ -73,45 +73,185 @@ pub(super) const FIELDS: [Field; 25] = [
     Field::Cursed,
 ];
 
-/// The statuses on each of the two status rows.
-const STATUS_ROWS: [&[Status]; 2] =
-    [&[Status::Known, Status::Unlocked, Status::Favorite], &[Status::Mastered, Status::Partial]];
-
-impl Field {
-    /// The statuses a status row holds; none for the other fields.
-    fn statuses(self) -> &'static [Status] {
-        match self {
-            Field::Status => STATUS_ROWS[0],
-            Field::StatusMore => STATUS_ROWS[1],
-            _ => &[],
-        }
-    }
-}
-
 pub(super) const SEARCH_ROWS: usize = FIELDS.len();
 
 /// How many stats the form shows per line.
 pub(super) const STAT_COLUMNS: usize = 4;
 
-/// The values of an any / yes / no field, in the order they cycle.
-const TRISTATE: [Option<bool>; 3] = [None, Some(true), Some(false)];
-
-const EDGES: [Edge; 3] = [Edge::Any, Edge::Vowel, Edge::Consonant];
-const DOUBLES: [Double; 3] = [Double::Any, Double::Require, Double::Forbid];
-
 impl Field {
-    /// Bounds of a numeric field; `None` for the others.
-    fn range(self) -> Option<(u32, u32)> {
+    fn label(self) -> &'static str {
         match self {
-            Field::MinWords | Field::MaxWords => Some((1, 8)),
-            Field::MinTowers | Field::MinHarvesters | Field::MinMods => Some((0, 8)),
-            Field::MinLen | Field::MaxLen => Some((3, 15)),
-            Field::MinPoints => Some((0, 60)),
-            Field::ValuableCount => Some((0, 5)),
-            Field::ValuablePoints => Some((2, 10)),
-            Field::Repeated => Some((0, 4)),
-            Field::MaxConsonants | Field::MaxVowels => Some((0, 10)),
-            _ => None,
+            Field::Perfect => "Every letter used",
+            Field::MinWords => "Min words",
+            Field::MaxWords => "Max words",
+            Field::MinTowers => "Min towers",
+            Field::MinHarvesters => "Min harvesters",
+            Field::MinMods => "Min mods",
+            Field::Kind => "Kind",
+            Field::Harvests => "Harvests",
+            Field::Status => "Status",
+            Field::StatusMore => "",
+            Field::MinLen => "Min length",
+            Field::MaxLen => "Max length",
+            Field::MinPoints => "Min letter points",
+            Field::ValuableCount => "Valuable letters",
+            Field::ValuablePoints => "  each worth at least",
+            Field::Double => "Double letter",
+            Field::Repeated => "Repeated letters",
+            Field::Start => "Starts with",
+            Field::End => "Ends with",
+            Field::SameEnds => "Same first and last letter",
+            Field::Palindrome => "Palindrome",
+            Field::Required => "Includes letter",
+            Field::MaxConsonants => "Max consonants",
+            Field::MaxVowels => "Max vowels",
+            Field::Cursed => "Cursed",
+        }
+    }
+
+    /// Bounds of a numeric field, lowest and highest; nothing for the others.
+    fn range(self) -> (u32, u32) {
+        match self {
+            Field::MinWords | Field::MaxWords => (1, 8),
+            Field::MinTowers | Field::MinHarvesters | Field::MinMods => (0, 8),
+            Field::MinLen | Field::MaxLen => (3, 15),
+            Field::MinPoints => (0, 60),
+            Field::ValuableCount => (0, 5),
+            Field::ValuablePoints => (2, 10),
+            Field::Repeated => (0, 4),
+            Field::MaxConsonants | Field::MaxVowels => (0, 10),
+            _ => (0, 0),
+        }
+    }
+
+    /// The tick boxes of a field that is a row of them; none for the others.
+    fn ticks(self) -> Vec<Tick> {
+        match self {
+            Field::Kind => WordKind::ALL.map(Tick::Kind).to_vec(),
+            Field::Harvests => Resource::ALL.map(Tick::Harvests).to_vec(),
+            Field::Status => [Status::Known, Status::Unlocked, Status::Favorite].map(Tick::Status).to_vec(),
+            Field::StatusMore => [Status::Mastered, Status::Partial].map(Tick::Status).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// What a field holds. Keys and clicks work on this, whichever field it is of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Value {
+    /// A minimum or a count: "any" is the lowest it can be.
+    Least(u32),
+    /// A maximum: `None` is "any".
+    Most(Option<u32>),
+    /// A lowercase letter, or any.
+    Letter(Option<u8>),
+    /// Any, or yes.
+    Flag(bool),
+    Edge(Edge),
+    Double(Double),
+    Tri(Tri),
+    /// A row of tick boxes holds a value for each: see `Field::ticks`.
+    Ticks,
+}
+
+/// The choice whose label starts with a typed letter.
+fn by_initial<T: Choice>(c: char) -> Option<T> {
+    T::ALL.iter().copied().find(|choice| choice.label().starts_with(c))
+}
+
+/// A setting's choices as radio buttons: their labels, and which is on.
+fn radio_of<T: Choice>(on: T) -> (Vec<&'static str>, usize) {
+    (T::ALL.iter().map(|choice| choice.label()).collect(), on.index())
+}
+
+impl Value {
+    /// The next value, or the previous one; a number stays within `lo..=hi`.
+    fn stepped(self, up: bool, (lo, hi): (u32, u32)) -> Value {
+        // Values loop: past the highest comes the lowest again, and back.
+        let step = |v: u32| match up {
+            true if v >= hi => lo,
+            true => v + 1,
+            false if v <= lo => hi,
+            false => v - 1,
+        };
+        match self {
+            Value::Least(v) => Value::Least(step(v.max(lo))),
+            // "Any" sits between the highest value and the lowest.
+            Value::Most(None) => Value::Most(Some(if up { lo } else { hi })),
+            Value::Most(Some(n)) if (up && n >= hi) || (!up && n <= lo) => Value::Most(None),
+            Value::Most(Some(n)) => Value::Most(Some(step(n))),
+            Value::Letter(letter) => {
+                // none, A, B, ... Z, none
+                let n = letter.map_or(0, |c| c - b'a' + 1);
+                let n = (n + if up { 1 } else { 26 }) % 27;
+                Value::Letter((n > 0).then(|| b'a' + n - 1))
+            }
+            Value::Flag(on) => Value::Flag(!on),
+            Value::Edge(edge) => Value::Edge(edge.step(up)),
+            Value::Double(double) => Value::Double(double.step(up)),
+            Value::Tri(tri) => Value::Tri(tri.step(up)),
+            Value::Ticks => self,
+        }
+    }
+
+    /// The value a typed letter gives: the choice it is the first letter of.
+    /// `None` if it means nothing here, as in a number, whose digits build up.
+    fn typed(self, c: char) -> Option<Value> {
+        Some(match self {
+            Value::Flag(_) => Value::Flag(match c {
+                'a' | 'n' => false,
+                'y' => true,
+                _ => return None,
+            }),
+            Value::Edge(_) => Value::Edge(by_initial(c)?),
+            Value::Double(_) => Value::Double(by_initial(c)?),
+            Value::Tri(_) => Value::Tri(by_initial(c)?),
+            // Every letter is a value here, so Backspace is "any".
+            Value::Letter(_) => Value::Letter(Some(u8::try_from(c).ok().filter(u8::is_ascii_lowercase)?)),
+            Value::Least(_) | Value::Most(_) | Value::Ticks => return None,
+        })
+    }
+
+    /// The value a click on the `n`th of its radio buttons gives.
+    fn picked(self, n: usize) -> Option<Value> {
+        Some(match self {
+            Value::Flag(_) => Value::Flag(n == 1),
+            Value::Edge(_) => Value::Edge(*Edge::ALL.get(n)?),
+            Value::Double(_) => Value::Double(*Double::ALL.get(n)?),
+            Value::Tri(_) => Value::Tri(*Tri::ALL.get(n)?),
+            _ => return None,
+        })
+    }
+
+    /// Its radio buttons, if that is how it is shown: their labels, and which is on.
+    fn radio(self) -> Option<(Vec<&'static str>, usize)> {
+        Some(match self {
+            Value::Flag(on) => (vec!["any", "yes"], usize::from(on)),
+            Value::Edge(edge) => radio_of(edge),
+            Value::Double(double) => radio_of(double),
+            Value::Tri(tri) => radio_of(tri),
+            _ => return None,
+        })
+    }
+
+    /// As the form writes it between its arrows; `lo` is the lowest a number can be.
+    fn text(self, lo: u32) -> String {
+        match self {
+            Value::Least(v) => v.max(lo).to_string(),
+            Value::Most(Some(n)) => n.to_string(),
+            Value::Letter(Some(letter)) => char::from(letter.to_ascii_uppercase()).to_string(),
+            Value::Most(None) | Value::Letter(None) => "any".to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether a value written between arrows is off its default.
+    fn changed(self, lo: u32) -> bool {
+        match self {
+            Value::Least(v) => v > lo,
+            Value::Most(set) => set.is_some(),
+            Value::Letter(set) => set.is_some(),
+            _ => false,
         }
     }
 }
@@ -125,39 +265,31 @@ pub(super) struct FieldView {
 }
 
 /// A tick box or radio button on a field's row.
-pub(super) struct Choice {
+pub(super) struct Pick {
     pub(super) label: &'static str,
     pub(super) mark: Mark,
 }
 
-/// How a choice is set.
+/// How a pick is set.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mark {
     /// One of a group, of which exactly one is on.
     Radio(bool),
-    /// A tick box: must be (true), must not be (false), or blank for either.
-    Tick(Option<bool>),
+    /// A tick box: must be, must not be, or blank for either.
+    Tick(Tri),
 }
 
-fn tristate_index(value: Option<bool>) -> usize {
-    TRISTATE.iter().position(|v| *v == value).unwrap_or(0)
-}
-
-fn tristate_step(value: Option<bool>, forward: bool) -> Option<bool> {
-    let next = (tristate_index(value) + if forward { 1 } else { 2 }) % TRISTATE.len();
-    nth(&TRISTATE, next)
-}
-
-/// The choice at `index`; the last one if `index` is past the end.
-fn nth<T: Copy + Default>(choices: &[T], index: usize) -> T {
-    choices.get(index).or(choices.last()).copied().unwrap_or_default()
-}
-
-fn tristate_label(value: Option<bool>) -> &'static str {
-    match value {
-        None => "any",
-        Some(true) => "yes",
-        Some(false) => "no",
+impl SearchForm {
+    /// The number the digits typed into a row make with one more: they build
+    /// up, and one that would overshoot starts afresh.
+    fn type_digit(&mut self, digit: char, (lo, hi): (u32, u32)) -> u32 {
+        let mut text = format!("{}{digit}", self.digits);
+        if text.parse::<u32>().map_or(true, |n| n > hi) {
+            text = digit.to_string();
+        }
+        let n = text.parse::<u32>().unwrap_or(lo).clamp(lo, hi);
+        self.digits = text;
+        n
     }
 }
 
@@ -167,58 +299,78 @@ impl App {
         if self.split.on { 0 } else { SPLIT_ROWS }
     }
 
-    /// Steps the field on `row` to its next or previous value.
-    pub(super) fn adjust_search(&mut self, row: usize, up: bool) {
-        let Some(&field) = FIELDS.get(row) else { return };
-        let (lo, hi) = field.range().unwrap_or_default();
-        // Values loop: past the highest comes the lowest again, and back.
-        let step = |v: u32| match up {
-            true if v >= hi => lo,
-            true => v + 1,
-            false if v <= lo => hi,
-            false => v - 1,
-        };
-        // A maximum: "any" sits between the highest value and the lowest.
-        let cap = |v: Option<u32>| match (v, up) {
-            (None, true) => Some(lo),
-            (None, false) => Some(hi),
-            (Some(n), true) if n >= hi => None,
-            (Some(n), false) if n <= lo => None,
-            (Some(n), _) => Some(step(n)),
-        };
-        let split = &mut self.split.search;
-        let s = &mut self.search;
-        let r = &mut s.rules;
+    /// What a field holds now.
+    fn value(&self, field: Field) -> Value {
+        let (split, s) = (&self.split.search, &self.search);
+        let r = &s.rules;
         match field {
-            Field::Perfect => split.perfect = !split.perfect,
-            Field::MinWords => split.min_words = step(split.min_words.max(lo)),
-            Field::MaxWords => split.max_words = cap(split.max_words),
-            Field::MinTowers => split.min_towers = step(split.min_towers),
-            Field::MinHarvesters => split.min_harvesters = step(split.min_harvesters),
-            Field::MinMods => split.min_mods = step(split.min_mods),
-            Field::MinLen => r.min_len = step(u32::try_from(r.min_len).unwrap_or(hi)) as usize,
-            Field::MaxLen => s.max_len = cap(s.max_len),
-            Field::MinPoints => r.min_points = step(r.min_points),
-            Field::ValuableCount => r.valuable_count = step(r.valuable_count),
-            Field::ValuablePoints => r.valuable_points = step(r.valuable_points),
-            Field::Double => r.double = r.double.step(up),
-            Field::Repeated => s.repeated = step(s.repeated),
-            Field::Start => r.start = r.start.step(up),
-            Field::End => r.end = r.end.step(up),
-            Field::SameEnds => s.same_ends = !s.same_ends,
-            Field::Required => {
-                // none, A, B, ... Z, none
-                let n = r.required.map_or(0, |c| c - b'a' + 1);
-                let n = (n + if up { 1 } else { 26 }) % 27;
-                r.required = (n > 0).then(|| b'a' + n - 1);
-            }
-            Field::MaxConsonants => s.max_consonants = cap(s.max_consonants),
-            Field::MaxVowels => s.max_vowels = cap(s.max_vowels),
-            // Tick boxes: nothing to step through.
-            Field::Kind | Field::Harvests | Field::Status | Field::StatusMore => {}
-            Field::Cursed => s.cursed = tristate_step(s.cursed, up),
-            Field::Palindrome => s.palindrome = tristate_step(s.palindrome, up),
+            Field::Perfect => Value::Flag(split.perfect),
+            Field::MinWords => Value::Least(split.min_words),
+            Field::MaxWords => Value::Most(split.max_words),
+            Field::MinTowers => Value::Least(split.min_towers),
+            Field::MinHarvesters => Value::Least(split.min_harvesters),
+            Field::MinMods => Value::Least(split.min_mods),
+            Field::MinLen => Value::Least(u32::try_from(r.min_len).unwrap_or(u32::MAX)),
+            Field::MaxLen => Value::Most(s.max_len),
+            Field::MinPoints => Value::Least(r.min_points),
+            Field::ValuableCount => Value::Least(r.valuable_count),
+            Field::ValuablePoints => Value::Least(r.valuable_points),
+            Field::Double => Value::Double(r.double),
+            Field::Repeated => Value::Least(s.repeated),
+            Field::Start => Value::Edge(r.start),
+            Field::End => Value::Edge(r.end),
+            Field::SameEnds => Value::Flag(s.same_ends),
+            Field::Palindrome => Value::Tri(s.palindrome),
+            Field::Required => Value::Letter(r.required),
+            Field::MaxConsonants => Value::Most(s.max_consonants),
+            Field::MaxVowels => Value::Most(s.max_vowels),
+            Field::Cursed => Value::Tri(s.cursed),
+            Field::Kind | Field::Harvests | Field::Status | Field::StatusMore => Value::Ticks,
         }
+    }
+
+    /// Gives a field a value of the kind it holds.
+    fn set_value(&mut self, field: Field, value: Value) {
+        let (split, s) = (&mut self.split.search, &mut self.search);
+        let r = &mut s.rules;
+        match (field, value) {
+            (Field::Perfect, Value::Flag(on)) => split.perfect = on,
+            (Field::MinWords, Value::Least(n)) => split.min_words = n,
+            (Field::MaxWords, Value::Most(n)) => split.max_words = n,
+            (Field::MinTowers, Value::Least(n)) => split.min_towers = n,
+            (Field::MinHarvesters, Value::Least(n)) => split.min_harvesters = n,
+            (Field::MinMods, Value::Least(n)) => split.min_mods = n,
+            (Field::MinLen, Value::Least(n)) => r.min_len = usize::try_from(n).unwrap_or(usize::MAX),
+            (Field::MaxLen, Value::Most(n)) => s.max_len = n,
+            (Field::MinPoints, Value::Least(n)) => r.min_points = n,
+            (Field::ValuableCount, Value::Least(n)) => r.valuable_count = n,
+            (Field::ValuablePoints, Value::Least(n)) => r.valuable_points = n,
+            (Field::Double, Value::Double(double)) => r.double = double,
+            (Field::Repeated, Value::Least(n)) => s.repeated = n,
+            (Field::Start, Value::Edge(edge)) => r.start = edge,
+            (Field::End, Value::Edge(edge)) => r.end = edge,
+            (Field::SameEnds, Value::Flag(on)) => s.same_ends = on,
+            (Field::Palindrome, Value::Tri(tri)) => s.palindrome = tri,
+            (Field::Required, Value::Letter(letter)) => r.required = letter,
+            (Field::MaxConsonants, Value::Most(n)) => s.max_consonants = n,
+            (Field::MaxVowels, Value::Most(n)) => s.max_vowels = n,
+            (Field::Cursed, Value::Tri(tri)) => s.cursed = tri,
+            // A value of another kind than the field holds: nothing to give it.
+            _ => {}
+        }
+    }
+
+    /// Steps a tick box to its next state.
+    fn cycle(&mut self, tick: Tick) {
+        let next = self.search.asks(tick).step(true);
+        self.search.ask(tick, next);
+    }
+
+    /// Steps the field on `row` to its next or previous value.
+    pub(super) fn adjust_search(&mut self, row: usize, step: Step) {
+        let Some(&field) = FIELDS.get(row) else { return };
+        // Tick boxes have nothing to step through.
+        self.set_value(field, self.value(field).stepped(step.forward(), field.range()));
         self.form.cursor = row;
         self.refresh();
     }
@@ -233,107 +385,41 @@ impl App {
         }
         let c = c.to_ascii_lowercase();
         let Some(&field) = FIELDS.get(row) else { return };
-        let split = &mut self.split.search;
-        let s = &mut self.search;
-        let r = &mut s.rules;
-        if let Some((lo, hi)) = field.range() {
-            let value = if c == 'a' {
-                self.form.digits.clear();
-                None
-            } else if c.is_ascii_digit() {
-                // Digits build up a number; one that would overshoot starts afresh.
-                let mut text = format!("{}{c}", self.form.digits);
-                if text.parse::<u32>().map_or(true, |n| n > hi) {
-                    text = c.to_string();
+        let (lo, _) = field.range();
+        let value = match self.value(field) {
+            Value::Ticks => {
+                let ticks = field.ticks();
+                if c == 'a' {
+                    ticks.into_iter().for_each(|tick| self.search.ask(tick, Tri::Any));
+                } else if let Some(&tick) = ticks.iter().find(|tick| tick.label().starts_with(c)) {
+                    self.cycle(tick);
+                } else {
+                    return;
                 }
-                let n = text.parse::<u32>().unwrap_or(lo).clamp(lo, hi);
-                self.form.digits = text;
-                Some(n)
-            } else {
-                return;
-            };
-            // "Any" is no maximum, or the lowest minimum.
-            match field {
-                Field::MinWords => split.min_words = value.unwrap_or(lo),
-                Field::MaxWords => split.max_words = value,
-                Field::MinTowers => split.min_towers = value.unwrap_or(lo),
-                Field::MinHarvesters => split.min_harvesters = value.unwrap_or(lo),
-                Field::MinMods => split.min_mods = value.unwrap_or(lo),
-                Field::MinLen => r.min_len = value.unwrap_or(lo) as usize,
-                Field::MaxLen => s.max_len = value,
-                Field::MinPoints => r.min_points = value.unwrap_or(lo),
-                Field::ValuableCount => r.valuable_count = value.unwrap_or(lo),
-                Field::ValuablePoints => r.valuable_points = value.unwrap_or(lo),
-                Field::Repeated => s.repeated = value.unwrap_or(lo),
-                Field::MaxConsonants => s.max_consonants = value,
-                _ => s.max_vowels = value,
+                Value::Ticks
             }
-        } else {
-            match (field, c) {
-                (Field::Double, 'a') => r.double = Double::Any,
-                (Field::Double, 'r') => r.double = Double::Require,
-                (Field::Double, 'f') => r.double = Double::Forbid,
-                (Field::Start, 'a') => r.start = Edge::Any,
-                (Field::Start, 'v') => r.start = Edge::Vowel,
-                (Field::Start, 'c') => r.start = Edge::Consonant,
-                (Field::End, 'a') => r.end = Edge::Any,
-                (Field::End, 'v') => r.end = Edge::Vowel,
-                (Field::End, 'c') => r.end = Edge::Consonant,
-                (Field::Perfect, 'a' | 'n') => split.perfect = false,
-                (Field::Perfect, 'y') => split.perfect = true,
-                (Field::SameEnds, 'a' | 'n') => s.same_ends = false,
-                (Field::SameEnds, 'y') => s.same_ends = true,
-                (Field::Kind, 'a') => {
-                    s.kinds.clear();
-                    s.kinds_not.clear();
-                }
-                (Field::Kind, 't' | 'h' | 'm') => {
-                    let kind = match c {
-                        't' => WordKind::Tower,
-                        'h' => WordKind::Harvester,
-                        _ => WordKind::Mod,
-                    };
-                    s.set_kind(kind, next_state(s.kind_state(kind)));
-                }
-                (Field::Harvests, 'a') => {
-                    s.harvests.clear();
-                    s.harvests_not.clear();
-                }
-                (Field::Harvests, 'w' | 'o' | 'c') => {
-                    let resource = match c {
-                        'w' => Resource::Wood,
-                        'o' => Resource::Ore,
-                        _ => Resource::Crystal,
-                    };
-                    s.set_harvest(resource, next_state(s.harvest_state(resource)));
-                }
-                (Field::Status | Field::StatusMore, 'a') => {
-                    for status in field.statuses() {
-                        s.set_status(*status, None);
+            number @ (Value::Least(_) | Value::Most(_)) => {
+                let typed = match c {
+                    'a' => {
+                        self.form.digits.clear();
+                        None
                     }
+                    '0'..='9' => Some(self.form.type_digit(c, field.range())),
+                    _ => return,
+                };
+                // "Any" is no maximum, or the lowest minimum.
+                if matches!(number, Value::Most(_)) {
+                    Value::Most(typed)
+                } else {
+                    Value::Least(typed.unwrap_or(lo))
                 }
-                // Known, Unlocked, Favorite; Mastered, Partially mastered.
-                (Field::Status, 'k' | 'u' | 'f') | (Field::StatusMore, 'm' | 'p') => {
-                    let status = match c {
-                        'k' => Status::Known,
-                        'u' => Status::Unlocked,
-                        'f' => Status::Favorite,
-                        'm' => Status::Mastered,
-                        _ => Status::Partial,
-                    };
-                    s.set_status(status, next_state(s.status.get(&status).copied()));
-                }
-                (Field::Palindrome, 'a') => s.palindrome = None,
-                (Field::Palindrome, 'y') => s.palindrome = Some(true),
-                (Field::Palindrome, 'n') => s.palindrome = Some(false),
-                (Field::Cursed, 'a') => s.cursed = None,
-                (Field::Cursed, 'y') => s.cursed = Some(true),
-                (Field::Cursed, 'n') => s.cursed = Some(false),
-                // Every letter is a value here, so Backspace is "any".
-                (Field::Required, 'a'..='z') => r.required = u8::try_from(c).ok(),
-                _ => return,
             }
-        }
+            choice => {
+                let Some(typed) = choice.typed(c) else { return };
+                typed
+            }
+        };
+        self.set_value(field, value);
         self.refresh();
     }
 
@@ -343,60 +429,30 @@ impl App {
     }
 
     /// The tick boxes and radio buttons of a field, if it has them.
-    pub(super) fn search_choices(&self, field: Field) -> Vec<Choice> {
-        let s = &self.search;
-        let r = &s.rules;
-        let radio = |labels: &[&'static str], on: usize| -> Vec<Choice> {
-            let choice = |(i, &label)| Choice { label, mark: Mark::Radio(i == on) };
-            labels.iter().enumerate().map(choice).collect()
-        };
-        let tick = |label, state| Choice { label, mark: Mark::Tick(state) };
-        let edge = |e: Edge| radio(&["any", "vowel", "consonant"], e as usize);
-        match field {
-            Field::Double => radio(&["any", "required", "forbidden"], r.double as usize),
-            Field::Start => edge(r.start),
-            Field::End => edge(r.end),
-            Field::SameEnds => radio(&["any", "yes"], usize::from(s.same_ends)),
-            Field::Perfect => radio(&["any", "yes"], usize::from(self.split.search.perfect)),
-            Field::Kind => WordKind::ALL.into_iter().map(|k| tick(k.name(), s.kind_state(k))).collect(),
-            Field::Status | Field::StatusMore => {
-                field.statuses().iter().map(|st| tick(st.name(), s.status.get(st).copied())).collect()
-            }
-            Field::Harvests => {
-                Resource::ALL.into_iter().map(|r| tick(r.name(), s.harvest_state(r))).collect()
-            }
-            Field::Palindrome => radio(&["any", "yes", "no"], tristate_index(s.palindrome)),
-            Field::Cursed => radio(&["any", "yes", "no"], tristate_index(s.cursed)),
-            _ => Vec::new(),
+    pub(super) fn search_choices(&self, field: Field) -> Vec<Pick> {
+        let ticks = field.ticks().into_iter();
+        let mut picks: Vec<Pick> = ticks
+            .map(|tick| Pick { label: tick.label(), mark: Mark::Tick(self.search.asks(tick)) })
+            .collect();
+        if let Some((labels, on)) = self.value(field).radio() {
+            let radio = |(n, label)| Pick { label, mark: Mark::Radio(n == on) };
+            picks.extend(labels.into_iter().enumerate().map(radio));
         }
+        picks
     }
 
     /// A click on one of a row's tick boxes or radio buttons.
     pub(super) fn pick(&mut self, row: usize, choice: usize) {
-        let s = &mut self.search;
-        let r = &mut s.rules;
         let Some(&field) = FIELDS.get(row) else { return };
-        match field {
-            Field::Double => r.double = nth(&DOUBLES, choice),
-            Field::Start => r.start = nth(&EDGES, choice),
-            Field::End => r.end = nth(&EDGES, choice),
-            Field::SameEnds => s.same_ends = choice == 1,
-            Field::Perfect => self.split.search.perfect = choice == 1,
-            Field::Kind => {
-                let Some(&kind) = WordKind::ALL.get(choice) else { return };
-                s.set_kind(kind, next_state(s.kind_state(kind)));
+        match self.value(field) {
+            Value::Ticks => {
+                let Some(&tick) = field.ticks().get(choice) else { return };
+                self.cycle(tick);
             }
-            Field::Harvests => {
-                let Some(&resource) = Resource::ALL.get(choice) else { return };
-                s.set_harvest(resource, next_state(s.harvest_state(resource)));
+            value => {
+                let Some(picked) = value.picked(choice) else { return };
+                self.set_value(field, picked);
             }
-            Field::Cursed => s.cursed = nth(&TRISTATE, choice),
-            Field::Status | Field::StatusMore => {
-                let Some(&status) = field.statuses().get(choice) else { return };
-                s.set_status(status, next_state(s.status.get(&status).copied()));
-            }
-            Field::Palindrome => s.palindrome = nth(&TRISTATE, choice),
-            _ => return,
         }
         self.form.cursor = row;
         self.refresh();
@@ -417,52 +473,7 @@ impl App {
 
     /// What a field's row shows: its label, its value, and whether it is off its default.
     pub(super) fn search_field(&self, field: Field) -> FieldView {
-        let s = &self.search;
-        let (r, d) = (&s.rules, Rules::default());
-        let cap = |v: Option<u32>| v.map_or("any".to_string(), |n| n.to_string());
-        let split = &self.split.search;
-        let least = |n: u32| (n.to_string(), n != 0);
-        let (label, value, changed) = match field {
-            Field::Perfect => {
-                ("Every letter used", if split.perfect { "yes" } else { "any" }.into(), split.perfect)
-            }
-            Field::MinWords => ("Min words", split.min_words.max(1).to_string(), split.min_words > 1),
-            Field::MaxWords => ("Max words", cap(split.max_words), split.max_words.is_some()),
-            Field::MinTowers => ("Min towers", least(split.min_towers).0, least(split.min_towers).1),
-            Field::MinHarvesters => {
-                ("Min harvesters", least(split.min_harvesters).0, least(split.min_harvesters).1)
-            }
-            Field::MinMods => ("Min mods", least(split.min_mods).0, least(split.min_mods).1),
-            Field::MinLen => ("Min length", r.min_len.to_string(), r.min_len != d.min_len),
-            Field::MaxLen => ("Max length", cap(s.max_len), s.max_len.is_some()),
-            Field::MinPoints => ("Min letter points", r.min_points.to_string(), r.min_points != 0),
-            Field::ValuableCount => ("Valuable letters", r.valuable_count.to_string(), r.valuable_count != 0),
-            Field::ValuablePoints => (
-                "  each worth at least",
-                r.valuable_points.to_string(),
-                r.valuable_points != d.valuable_points,
-            ),
-            Field::Double => ("Double letter", r.double.label().into(), r.double != d.double),
-            Field::Repeated => ("Repeated letters", s.repeated.to_string(), s.repeated != 0),
-            Field::Start => ("Starts with", r.start.label().into(), r.start != d.start),
-            Field::End => ("Ends with", r.end.label().into(), r.end != d.end),
-            Field::SameEnds => {
-                ("Same first and last letter", if s.same_ends { "yes" } else { "any" }.into(), s.same_ends)
-            }
-            Field::Required => (
-                "Includes letter",
-                r.required.map_or("any".into(), |c| (c as char).to_ascii_uppercase().to_string()),
-                r.required.is_some(),
-            ),
-            Field::MaxConsonants => ("Max consonants", cap(s.max_consonants), s.max_consonants.is_some()),
-            Field::MaxVowels => ("Max vowels", cap(s.max_vowels), s.max_vowels.is_some()),
-            Field::Kind => ("Kind", String::new(), false),
-            Field::Harvests => ("Harvests", String::new(), false),
-            Field::Cursed => ("Cursed", tristate_label(s.cursed).into(), s.cursed.is_some()),
-            Field::Status => ("Status", String::new(), false),
-            Field::StatusMore => ("", String::new(), false),
-            Field::Palindrome => ("Palindrome", tristate_label(s.palindrome).into(), s.palindrome.is_some()),
-        };
-        FieldView { label, value, changed }
+        let (value, (lo, _)) = (self.value(field), field.range());
+        FieldView { label: field.label(), value: value.text(lo), changed: value.changed(lo) }
     }
 }

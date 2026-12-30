@@ -278,6 +278,24 @@ struct Assets<'a> {
     pairs: Option<&'a [u8]>,
 }
 
+impl<'a> Assets<'a> {
+    /// Finds them in the bytes of `resources.assets`. Only the vectors are required.
+    fn find(data: &'a [u8]) -> Result<Assets<'a>> {
+        Ok(Assets {
+            main: find_asset(data, "semantic_vectors", Some(b"SSV"))
+                .context("semantic_vectors not found in resources.assets")?,
+            bare: find_asset(data, "semantic_vectors_bare", Some(b"SSV")),
+            pairs: find_asset(data, "semantic_pairs", None),
+        })
+    }
+}
+
+/// Gives a partner a bonus, unless it already has a better one.
+pub(crate) fn keep_best(best: &mut HashMap<UnitId, f32>, id: UnitId, fraction: f32) {
+    let held = best.entry(id).or_insert(0.0);
+    *held = held.max(fraction);
+}
+
 pub(crate) struct Semantic {
     main: VectorSet,
     bare: Option<VectorSet>,
@@ -293,18 +311,12 @@ impl Semantic {
     pub(crate) fn load(db: &Db) -> Result<Semantic> {
         let path = &db.paths.resources;
         let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let assets = Assets {
-            main: find_asset(&data, "semantic_vectors", Some(b"SSV"))
-                .context("semantic_vectors not found in resources.assets")?,
-            bare: find_asset(&data, "semantic_vectors_bare", Some(b"SSV")),
-            pairs: find_asset(&data, "semantic_pairs", None),
-        };
         let sources = [
             FileStamp::of(path),
             FileStamp::of(&db.paths.streaming.join("units.json")),
             FileStamp::of(&db.paths.streaming.join("blacklist.txt")),
         ];
-        Semantic::from_assets(db, &assets, sources)
+        Semantic::from_assets(db, &Assets::find(&data)?, sources)
     }
 
     /// The same from the three assets held in memory, as `export_assets` gives them.
@@ -323,11 +335,8 @@ impl Semantic {
     pub(crate) fn export_assets(db: &Db) -> Result<[Vec<u8>; 3]> {
         let path = &db.paths.resources;
         let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let main = find_asset(&data, "semantic_vectors", Some(b"SSV"))
-            .context("semantic_vectors not found in resources.assets")?;
-        let bare = find_asset(&data, "semantic_vectors_bare", Some(b"SSV")).unwrap_or_default();
-        let pairs = find_asset(&data, "semantic_pairs", None).unwrap_or_default();
-        Ok([main.to_vec(), bare.to_vec(), pairs.to_vec()])
+        let Assets { main, bare, pairs } = Assets::find(&data)?;
+        Ok([main.to_vec(), bare.unwrap_or_default().to_vec(), pairs.unwrap_or_default().to_vec()])
     }
 
     fn from_assets(db: &Db, assets: &Assets, sources: [FileStamp; 3]) -> Result<Semantic> {
@@ -395,8 +404,7 @@ impl Semantic {
             if let Some((id, u)) = db.get(word)
                 && u.kind().is_mod()
             {
-                let best = out.entry(id).or_insert(0.0);
-                *best = best.max(fraction);
+                keep_best(&mut out, id, fraction);
             }
         };
         if let Some(&row) = self.main.index.get(&host) {
@@ -551,8 +559,7 @@ impl Semantic {
             if let Some((id, u)) = db.get(word)
                 && u.kind().is_building()
             {
-                let best = out.entry(id).or_insert(0.0);
-                *best = best.max(fraction);
+                keep_best(&mut out, id, fraction);
             }
         };
         for (host, fraction) in scan(&self.main, &t.main, TOP_N) {

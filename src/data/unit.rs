@@ -45,6 +45,17 @@ pub(crate) fn letter_value(c: u8) -> u32 {
     }
 }
 
+/// Letter points of a word: the sum of its letters' values.
+pub(crate) fn word_points(word: &str) -> u32 {
+    word.bytes().map(letter_value).sum()
+}
+
+/// The game's power rating of a word with these letter points and this many
+/// letters: the points plus 1.5 per letter. It ranks words and sets a level's difficulty.
+pub(crate) fn rating_of(points: u32, letters: usize) -> f32 {
+    points as f32 + 1.5 * letters as f32
+}
+
 /// How many of each letter a word or a rack holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct LetterCounts([u8; 26]);
@@ -53,12 +64,28 @@ impl LetterCounts {
     /// Counts the letters of `text`, ignoring case and anything that isn't a letter.
     pub(crate) fn of(text: &str) -> LetterCounts {
         let mut counts = LetterCounts::default();
-        for slot in text.bytes().filter_map(letter_index) {
-            if let Some(n) = counts.0.get_mut(slot) {
-                *n = n.saturating_add(1);
-            }
+        for letter in text.bytes() {
+            counts.add(letter);
         }
         counts
+    }
+
+    /// Counts one more of `letter` and returns how many that makes; 0 for what isn't a letter.
+    fn add(&mut self, letter: u8) -> u8 {
+        let Some(n) = letter_index(letter).and_then(|slot| self.0.get_mut(slot)) else { return 0 };
+        *n = n.saturating_add(1);
+        *n
+    }
+
+    /// Each letter of `text` with whether these counts cover it: the letters
+    /// are taken off the counts in turn, from the left, and those left over
+    /// are not covered. Nor is anything that isn't a letter.
+    pub(crate) fn cover<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (u8, bool)> + 'a {
+        let mut taken = LetterCounts::default();
+        text.bytes().map(move |letter| {
+            let n = taken.add(letter);
+            (letter, n > 0 && n <= self.get(letter))
+        })
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -92,28 +119,25 @@ impl LetterCounts {
     }
 }
 
-/// What a word makes. The two modifier kinds are both shown as "mod".
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What a word makes, as the `kind` of a `units.json` entry spells it. The two
+/// modifier kinds are both shown as "mod".
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum Kind {
     Tower,
     Harvester,
+    #[serde(rename = "MODIFIER_ACTION")]
     Action,
+    #[serde(rename = "MODIFIER_QUALITY")]
     Quality,
+    /// A kind this version doesn't know, or none.
+    #[default]
+    #[serde(other)]
     Other,
 }
 
 impl Kind {
-    /// From the `kind` of a `units.json` entry.
-    pub(super) fn parse(s: &str) -> Kind {
-        match s {
-            "TOWER" => Kind::Tower,
-            "HARVESTER" => Kind::Harvester,
-            "MODIFIER_ACTION" => Kind::Action,
-            "MODIFIER_QUALITY" => Kind::Quality,
-            _ => Kind::Other,
-        }
-    }
-
+    /// As it is shown, and as the store's `kind` column spells it.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Kind::Tower => "tower",
@@ -234,7 +258,6 @@ pub(crate) enum Body {
 pub(crate) struct Unit {
     /// Lowercase.
     pub(crate) word: String,
-    pub(crate) budget: f32,
     /// Sum of the letter point values.
     pub(crate) points: u32,
     pub(crate) counts: LetterCounts,
@@ -307,8 +330,8 @@ impl Unit {
         Some(Unit { body, specials, ..self.clone() })
     }
 
-    /// The game's power rating of a word: letter points plus 1.5 per letter.
+    /// The game's power rating of the word.
     pub(crate) fn rating(&self) -> f32 {
-        self.points as f32 + 1.5 * self.word.len() as f32
+        rating_of(self.points, self.word.len())
     }
 }

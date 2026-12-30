@@ -12,21 +12,24 @@
 mod draw;
 mod field;
 mod glyph;
+mod help;
 mod index;
 mod input;
 mod layout;
+mod loadout;
 mod modals;
 mod partners;
 mod search;
 mod split;
 mod table;
 mod theme;
+mod tiles;
 mod word;
 
 #[cfg(feature = "native")]
 use crate::data::GamePaths;
 use crate::data::{Db, Kind, LOADOUT_MAX, LetterCounts, Unit, UnitId};
-use crate::filter::{self, Filter, Rules, Search, Sort};
+use crate::filter::{self, Filter, Rules, Search, Sort, Unique};
 use crate::level::{Goal, Level, Mastery};
 use crate::semantic::Semantic;
 use crate::split::SplitSort;
@@ -88,17 +91,24 @@ enum Action {
     /// Into rack mode, or back out of it.
     ToggleSplit,
     /// What the box under Details shows: the splits that use the word (true), or its bonuses.
-    Side(bool),
+    Side(word::TableKind),
     ToggleBuiltOnly,
     SearchRow(usize),
-    SearchAdjust(usize, bool),
+    SearchAdjust(usize, Step),
     SearchReset,
     /// A tick box or radio button on an advanced search row.
     SearchPick(usize, usize),
     /// Copy the advanced search's SQL to the clipboard.
     CopySearch,
     StatToggle(usize),
-    ToggleBudget,
+    /// Options: the loadout as tiles (true), or as a table.
+    LoadoutGrid(bool),
+    /// Options: the same for the used words.
+    UsedGrid(bool),
+    /// Options: how the rack is drawn.
+    Look(RackLook),
+    /// A tile of the loadout's grid or the used words': the cursor goes to it and its word opens.
+    Tile(usize),
     LevelLoad,
     LevelClear,
     UsedRow(usize),
@@ -112,10 +122,16 @@ enum Action {
     Lock(UnitId),
     /// Open the modal of a word, or turn the open one to it.
     Word(UnitId),
+    /// Turn Help to that tab.
+    HelpTab(help::Tab),
+    /// The loadout's modal: put the building of that row in, or take it out.
+    Pick(usize),
+    /// Open the level modal on the level this word makes.
+    LevelOf(UnitId),
     /// The same for a rack split: the row of that number in one of the tables of splits.
     Rack(word::Rows, usize),
     /// Back (false) or forward through what the modal has shown.
-    History(bool),
+    History(Step),
     /// Open one of a word's tables on its own, larger.
     Table(word::TableKind, UnitId),
 }
@@ -130,17 +146,90 @@ enum Pane {
     WordBonuses,
     WordSplits,
     Table,
-    UsedModal,
+    WordsModal,
+    UsedDetail,
+    /// A text box: the wheel turned sideways scrolls it, `step` characters at
+    /// a time. `room` is how many it shows.
+    Field {
+        of: Typed,
+        room: u16,
+        step: isize,
+    },
     LevelModal,
     SearchModal,
     HelpModal,
 }
 
+/// The text boxes there are, wherever they are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Typed {
+    Main(Focus),
+    Level,
+    Used,
+    Loadout,
+}
+
+/// Which way a key or a click steps through what there is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Back,
+    Forward,
+}
+
+impl Step {
+    fn forward(self) -> bool {
+        self == Step::Forward
+    }
+}
+
+/// How the rack is drawn: a tile to a letter, or a text box like the rest.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RackLook {
+    Wide,
+    Skinny,
+    Text,
+}
+
+impl RackLook {
+    fn label(self) -> &'static str {
+        match self {
+            RackLook::Wide => "Wide tiles",
+            RackLook::Skinny => "Skinny tiles",
+            RackLook::Text => "Text box",
+        }
+    }
+
+    /// The width of a tile, where there are tiles.
+    fn tile(self) -> Option<u16> {
+        match self {
+            RackLook::Wide => Some(5),
+            RackLook::Skinny => Some(3),
+            RackLook::Text => None,
+        }
+    }
+}
+
+/// The rows of Options, top to bottom: what Enter or a click on each does.
+const OPTIONS: [Action; 7] = [
+    Action::LoadoutGrid(true),
+    Action::LoadoutGrid(false),
+    Action::UsedGrid(true),
+    Action::UsedGrid(false),
+    Action::Look(RackLook::Wide),
+    Action::Look(RackLook::Skinny),
+    Action::Look(RackLook::Text),
+];
+
 /// Rows fetched per search; the match count shown is always the full total.
 const MAX_ROWS: usize = 5000;
 
 /// The orders the Sort modal offers.
-const SORTS: [Sort; 5] = [Sort::Rating, Sort::Budget, Sort::Points, Sort::Length, Sort::Alpha];
+const SORTS: [Sort; 4] = [Sort::Rating, Sort::Points, Sort::Length, Sort::Alpha];
+
+/// An error in the one line there is room to show it in.
+fn brief(e: &anyhow::Error) -> String {
+    format!("{e:#}").lines().next().unwrap_or_default().to_string()
+}
 
 /// Screen areas and what each stands for, recorded while drawing.
 struct Regions<T> {
@@ -162,7 +251,13 @@ impl<T: Copy> Regions<T> {
 
     /// What is at a position. Where areas overlap, the one drawn last is on top.
     fn at(&self, position: Position) -> Option<T> {
-        self.areas.iter().rev().find(|(area, _)| area.contains(position)).map(|&(_, value)| value)
+        self.at_where(position, |_| true)
+    }
+
+    /// The topmost thing at a position that `wanted` picks.
+    fn at_where(&self, position: Position, wanted: impl Fn(&T) -> bool) -> Option<T> {
+        let there = self.areas.iter().rev().filter(|(area, _)| area.contains(position));
+        there.map(|&(_, value)| value).find(wanted)
     }
 }
 
@@ -219,13 +314,22 @@ struct LevelModal {
     offset: u16,
 }
 
-struct UsedModal {
+/// A modal that lists words, the used ones or the loadout's, with a box to
+/// type another into.
+#[derive(Default)]
+struct WordsModal {
     /// The word being typed in.
     input: TextField,
     cursor: usize,
+    /// How many tiles a row of the grid had when last drawn, and how many rows a page.
+    across: usize,
+    down: usize,
+    /// How far the details beside the words are scrolled, and the word they are of.
+    detail: Detail,
 }
 
 /// The scroll position of the Details pane, and the word it is for.
+#[derive(Default)]
 struct Detail {
     offset: usize,
     unit: Option<UnitId>,
@@ -243,8 +347,20 @@ struct App {
     form: SearchForm,
     level: Option<Level>,
     built: Built,
-    /// Options: show the Budget column.
-    show_budget: bool,
+    /// Options: the loadout as tiles, not a table.
+    grid: bool,
+    /// Options: the used words as tiles, not a table.
+    grid_used: bool,
+    /// Keys are coming in a run, a paste say: the search waits for the last of them.
+    held: bool,
+    /// A search was put off, and is owed.
+    stale: bool,
+    /// Where the next search leaves the list's cursor and first row, when not at the top.
+    stay: Option<(usize, usize)>,
+    /// Options: how the rack is drawn.
+    rack_look: RackLook,
+    /// The row of Options the cursor is on.
+    options_cursor: usize,
     list: WordList,
     /// Rack mode: the list shows splits of the rack, not words.
     split: split::SplitView,
@@ -255,11 +371,13 @@ struct App {
     popup: Option<Popup>,
     level_modal: LevelModal,
     sort_cursor: usize,
-    used_modal: UsedModal,
-    /// The loadout's modal: the same list and box as the used words'.
-    loadout_modal: UsedModal,
+    used_modal: WordsModal,
+    /// The loadout's modal: what is typed to find a building, and the slot the cursor is on.
+    loadout_modal: WordsModal,
+    /// The buildings it offers.
+    picks: loadout::Picks,
     /// The modal to return to when this one closes.
-    back: Option<Popup>,
+    back: Vec<Popup>,
     /// The word whose modal is open, and what is known of it.
     word: Option<word::WordModal>,
     /// The levels mastery goals are picked from.
@@ -273,6 +391,8 @@ struct App {
     undo: Vec<(UnitId, String)>,
     /// First row of the help shown.
     help_offset: usize,
+    /// Which of Help's tabs is showing.
+    help_tab: help::Tab,
     /// ^C was pressed: asking whether to quit.
     confirm_quit: bool,
     hits: Regions<Action>,
@@ -306,7 +426,13 @@ impl App {
             },
             level: None,
             built: Built::default(),
-            show_budget: false,
+            grid: true,
+            grid_used: true,
+            held: false,
+            stale: false,
+            stay: None,
+            rack_look: RackLook::Wide,
+            options_cursor: 0,
             list: WordList { ids: Vec::new(), total: 0, error: None, selected: 0, offset: 0, page: 10 },
             split: split::SplitView::default(),
             detail: Detail { offset: 0, unit: None },
@@ -315,13 +441,15 @@ impl App {
             popup: None,
             level_modal: LevelModal { input: TextField::default(), offset: 0 },
             sort_cursor: 0,
-            used_modal: UsedModal { input: TextField::default(), cursor: 0 },
-            loadout_modal: UsedModal { input: TextField::default(), cursor: 0 },
-            back: None,
+            used_modal: WordsModal::default(),
+            loadout_modal: WordsModal::default(),
+            picks: loadout::Picks::default(),
+            back: Vec::new(),
             word: None,
             copied: None,
             undo: Vec::new(),
             help_offset: 0,
+            help_tab: help::Tab::default(),
             confirm_quit: false,
             hits: Regions::new(),
             scrolls: Regions::new(),
@@ -348,20 +476,6 @@ impl App {
         self.popup == Some(Popup::Loadout)
     }
 
-    /// Why a word can't join the loadout; `None` if it can.
-    fn loadout_problem(&self, word: &str) -> Option<&'static str> {
-        let Some((id, unit)) = self.db.get(word) else { return Some("not a word") };
-        if !unit.kind().is_building() {
-            Some("not a building")
-        } else if self.built.loadout.contains(&id) {
-            Some("already in")
-        } else if self.built.loadout.len() >= LOADOUT_MAX {
-            Some("full")
-        } else {
-            None
-        }
-    }
-
     fn unit(&self, id: UnitId) -> &Unit {
         &self.db[id]
     }
@@ -374,19 +488,18 @@ impl App {
     /// The letters, word rules and level rules, without the search fields:
     /// what decides whether a word can be played right now.
     fn playable_filter(&self) -> Filter {
-        let level = self.level.as_ref();
-        let rule = |on: fn(&Level) -> bool| level.is_some_and(on);
+        let unique = self.unique();
         let lens = |pred: fn(Kind) -> bool| self.used_of(pred).map(|u| u.word.len()).collect();
         let is_tower = |k| k == Kind::Tower;
         let mut filter = Filter { rack: self.rack(), rules: self.level_rules(), ..Filter::default() };
-        if rule(|l| l.unique_tower_letter) {
+        if unique.tower_letter {
             filter.taken_tower_initials =
                 self.used_of(is_tower).filter_map(|u| u.word.bytes().next()).collect();
         }
-        if rule(|l| l.unique_tower_len) {
+        if unique.tower_len {
             filter.taken_tower_lens = lens(is_tower);
         }
-        if rule(|l| l.unique_mod_len) {
+        if unique.mod_len {
             filter.taken_mod_lens = lens(Kind::is_mod);
         }
         filter
@@ -400,6 +513,11 @@ impl App {
     /// The rack; `None` when it is empty.
     fn rack(&self) -> Option<LetterCounts> {
         filter::rack(&self.inputs.letters)
+    }
+
+    /// The level's rules between the words built together; none without a level.
+    fn unique(&self) -> Unique {
+        self.level.as_ref().map_or_default(|l| l.unique)
     }
 
     fn level_rules(&self) -> Rules {
@@ -416,8 +534,26 @@ impl App {
         }
     }
 
+    /// Puts the searches off while a run of keys comes in.
+    fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// Runs the search that was put off, if one was.
+    fn settle(&mut self) {
+        self.held = false;
+        if std::mem::take(&mut self.stale) {
+            self.refresh();
+        }
+    }
+
     /// Runs the search again and puts the cursor back at the top.
     fn refresh(&mut self) {
+        if self.held {
+            self.stale = true;
+            return;
+        }
+        let stay = self.stay.take();
         if self.split.on {
             return self.refresh_splits();
         }
@@ -439,13 +575,26 @@ impl App {
             }
             Err(e) => {
                 // The list keeps what the last good search found.
-                let text = format!("{e:#}");
-                self.list.error = Some(text.lines().next().unwrap_or("").to_string());
+                self.list.error = Some(brief(&e));
                 return;
             }
         }
-        self.list.selected = 0;
-        self.list.offset = 0;
+        let (selected, offset) = stay.unwrap_or_default();
+        self.list.selected = selected.min(self.list.ids.len().saturating_sub(1));
+        self.list.offset = offset;
+    }
+
+    /// The text of one of the boxes.
+    fn typed_mut(&mut self, of: Typed) -> &mut TextField {
+        match of {
+            Typed::Main(Focus::Letters) => &mut self.inputs.letters,
+            Typed::Main(Focus::Missing) => &mut self.inputs.missing,
+            Typed::Main(Focus::Glob) => &mut self.inputs.glob,
+            Typed::Main(Focus::Condition) => &mut self.inputs.condition,
+            Typed::Level => &mut self.level_modal.input,
+            Typed::Used => &mut self.used_modal.input,
+            Typed::Loadout => &mut self.loadout_modal.input,
+        }
     }
 
     fn selected_id(&self) -> Option<UnitId> {
@@ -458,6 +607,8 @@ impl App {
 
     /// Adds a word to the used list and takes its letters off the rack.
     fn build(&mut self, id: UnitId) {
+        // Without a rack the list is the same after: its cursor stays where it is.
+        self.stay = self.rack().is_none().then_some((self.list.selected, self.list.offset));
         self.spend(id);
         self.used_changed();
         self.refresh();
@@ -517,11 +668,23 @@ impl App {
                 self.update_partners();
                 continue;
             }
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
-                Event::Mouse(mouse) => self.on_mouse(mouse),
-                _ => {}
+            // A paste comes as a run of keys: one search and one frame for all of it.
+            let mut events = vec![event::read()?];
+            while event::poll(Duration::ZERO)? {
+                events.push(event::read()?);
             }
+            self.hold();
+            for event in crate::term::meta_arrows(&events) {
+                match event {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
+                    Event::Mouse(mouse) => self.on_mouse(mouse),
+                    _ => {}
+                }
+                if self.quit {
+                    break;
+                }
+            }
+            self.settle();
         }
         Ok(())
     }
@@ -572,11 +735,14 @@ impl Hosted {
 
     pub(crate) fn draw(&mut self, f: &mut ratatui::Frame) {
         // What waits for the keys to pause in a terminal is done before each frame here.
+        self.0.settle();
         self.0.update_partners();
         self.0.draw(f);
     }
 
     pub(crate) fn key(&mut self, key: crate::term::KeyEvent) {
+        // The search waits for the frame: keys that come faster share one.
+        self.0.hold();
         self.0.on_key(key);
         // There is nothing to quit to: the tab is closed instead.
         (self.0.quit, self.0.confirm_quit) = (false, false);

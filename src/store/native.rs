@@ -230,7 +230,7 @@ pub(super) fn create_tables(conn: &Connection, stat_columns: &[String]) -> Resul
         stat_columns.iter().filter_map(|c| column(c)).map(|c| format!(", {c} DOUBLE")).collect();
     conn.execute_batch(&format!(
         "CREATE TABLE words (
-             id UINTEGER, word VARCHAR, kind VARCHAR, len INTEGER, points INTEGER, rating DOUBLE, budget DOUBLE,
+             id UINTEGER, word VARCHAR, kind VARCHAR, len INTEGER, points INTEGER, rating DOUBLE,
              vowels INTEGER, consonants INTEGER, distinct_vowels INTEGER, distinct_letters INTEGER,
              doubled INTEGER, max_repeat INTEGER, adjacent_double BOOLEAN, cursed BOOLEAN, palindrome BOOLEAN,
              first_edge TINYINT, last_edge TINYINT, {},
@@ -262,15 +262,26 @@ pub(super) fn add_mastery(conn: &Connection, db: &Db, stat_columns: &[String]) -
     conn.execute_batch(&format!(
         "DELETE FROM words WHERE id IN ({list}); DELETE FROM effects WHERE id IN ({list});"
     ))?;
+    let units: Vec<(UnitId, &Unit)> = ids.iter().map(|&id| (id, &db[id])).collect();
+    append_words(conn, db, &units, stat_columns)
+}
+
+/// Adds words to `words`, and what each does to `effects`.
+fn append_words(
+    conn: &Connection,
+    db: &Db,
+    units: &[(UnitId, &Unit)],
+    stat_columns: &[String],
+) -> Result<()> {
     let mut words = conn.appender("words")?;
-    for &id in &ids {
-        words.append_row(appender_params_from_iter(word_row(db, id, &db[id], stat_columns)))?;
+    for &(id, unit) in units {
+        words.append_row(appender_params_from_iter(word_row(db, id, unit, stat_columns)))?;
     }
     words.flush()?;
     drop(words);
     let mut effects = conn.appender("effects")?;
-    for &id in &ids {
-        for (seq, (stat, value)) in (0u32..).zip(effect_rows(&db[id])) {
+    for &(id, unit) in units {
+        for (seq, (stat, value)) in (0u32..).zip(effect_rows(unit)) {
             effects.append_row(params![id.raw(), seq, stat, f64::from(value)])?;
         }
     }
@@ -336,21 +347,9 @@ pub(super) fn connect() -> Result<Connection> {
 pub(super) fn build(db: &Db, stat_columns: &[String]) -> Result<Connection> {
     let conn = connect()?;
     create_tables(&conn, stat_columns)?;
-    let mut words = conn.appender("words")?;
     // Without mastery, which is the save's and not the game's: see `add_mastery`.
-    for (id, _) in db.iter() {
-        words.append_row(appender_params_from_iter(word_row(db, id, db.plain(id), stat_columns)))?;
-    }
-    words.flush()?;
-    drop(words);
-    let mut effects = conn.appender("effects")?;
-    for (id, _) in db.iter() {
-        for (seq, (stat, value)) in (0u32..).zip(effect_rows(db.plain(id))) {
-            effects.append_row(params![id.raw(), seq, stat, f64::from(value)])?;
-        }
-    }
-    effects.flush()?;
-    drop(effects);
+    let units: Vec<(UnitId, &Unit)> = db.iter().map(|(id, _)| (id, db.plain(id))).collect();
+    append_words(&conn, db, &units, stat_columns)?;
     Ok(conn)
 }
 
@@ -428,7 +427,6 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
         int(letters.len()),
         Value::Int(i32::try_from(u.points).unwrap_or(i32::MAX)),
         Value::Double(f64::from(u.rating())),
-        Value::Double(f64::from(u.budget)),
         int(vowels),
         int(counts.counts().map(usize::from).sum::<usize>() - vowels - usize::from(counts.get(b'y'))),
         int(VOWELS.iter().filter(|&&v| counts.get(v) > 0).count()),
@@ -448,8 +446,8 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
     };
     row.extend(LETTER_VALUES.iter().map(|&v| worth(v..=v)));
     row.extend((2..=10).map(|v| worth(v..=u32::MAX)));
-    let delta =
-        |name: &str| u.deltas.iter().find(|d| d.stat == name).map_or(Value::Null, |d| double(d.value));
+    let change = |names: &[&str]| u.deltas.iter().find(|d| names.contains(&d.stat.as_str())).map(|d| d.value);
+    let delta = |name: &str| change(&[name]).map_or(Value::Null, double);
     // In the order of `BASE_STATS`.
     match &u.body {
         Body::Tower(t) => row.extend([
@@ -479,10 +477,7 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
             delta("range"),
             Value::Null,
             // The game says toughness; a mod that says health means the same.
-            u.deltas
-                .iter()
-                .find(|d| d.stat == MOD_HEALTH || d.stat == "health")
-                .map_or(Value::Null, |d| double(d.value)),
+            change(&[MOD_HEALTH, "health"]).map_or(Value::Null, double),
             delta("armor"),
             delta("harvest_amount"),
             Value::Null,
@@ -493,12 +488,7 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
     for col in stat_columns {
         let v = match (&u.body, col.as_str()) {
             (Body::Tower(_), "attack_speed") | (Body::Harvester(_), "harvest_speed") => u.speed_bonus(),
-            _ => u
-                .specials
-                .iter()
-                .find(|s| &s.name == col)
-                .map(|s| s.value)
-                .or_else(|| u.deltas.iter().find(|d| &d.stat == col).map(|d| d.value)),
+            _ => u.specials.iter().find(|s| &s.name == col).map(|s| s.value).or_else(|| change(&[col])),
         };
         row.push(v.map_or(Value::Null, double));
     }

@@ -10,8 +10,8 @@ use super::layout::scrolled;
 use super::partners::Partners;
 use super::split::Beside;
 use super::table::WordTable;
-use super::theme::dim;
-use super::{Action, App, Pane, Popup};
+use super::theme::{self, dim};
+use super::{Action, App, Pane, Popup, Step};
 use crate::data::UnitId;
 use crate::split::Split;
 use crate::term::KeyCode;
@@ -42,11 +42,23 @@ pub(super) enum Rows {
     Modal,
 }
 
-/// The tables that open on their own.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The two tables of a word: the box under Details shows one of them, and
+/// either opens on its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum TableKind {
+    #[default]
     Bonuses,
     Splits,
+}
+
+impl TableKind {
+    /// The other of the two.
+    pub(super) fn other(self) -> TableKind {
+        match self {
+            TableKind::Bonuses => TableKind::Splits,
+            TableKind::Splits => TableKind::Bonuses,
+        }
+    }
 }
 
 /// Something the modal has shown, and where it was left.
@@ -176,15 +188,23 @@ impl App {
             self.word = None;
         }
         self.word.get_or_insert_with(WordModal::new).remember(item);
-        self.back = None;
+        // Opened from the used words or the loadout, it closes back onto them.
+        match self.popup {
+            Some(from @ (Popup::Used | Popup::Loadout)) => self.back.push(from),
+            Some(Popup::Word) => {}
+            _ => self.back.clear(),
+        }
         self.popup = Some(Popup::Word);
         self.load_shown();
     }
 
     /// Back or forward through what the modal has shown.
-    pub(super) fn history_step(&mut self, forward: bool) {
+    pub(super) fn history_step(&mut self, step: Step) {
         let Some(word) = &mut self.word else { return };
-        let to = if forward { word.at + 1 } else { word.at.wrapping_sub(1) };
+        let to = match step {
+            Step::Forward => word.at + 1,
+            Step::Back => word.at.wrapping_sub(1),
+        };
         if to < word.history.len() {
             word.at = to;
             self.load_shown();
@@ -234,8 +254,8 @@ impl App {
     /// details and Enter closes, like Esc.
     pub(super) fn key_word(&mut self, code: KeyCode) {
         match code {
-            KeyCode::Left => return self.perform(Action::History(false)),
-            KeyCode::Right => return self.perform(Action::History(true)),
+            KeyCode::Left => return self.perform(Action::History(Step::Back)),
+            KeyCode::Right => return self.perform(Action::History(Step::Forward)),
             _ => {}
         }
         let Some(word) = &mut self.word else { return };
@@ -312,14 +332,11 @@ impl App {
         if let Some(at) = self.word.as_mut().and_then(WordModal::detail) {
             *at = detail;
         }
-        if more {
-            let at = Rect::new(inner.x + 1, inner.bottom(), 17, 1).intersection(area);
-            f.render_widget(Paragraph::new(" scroll for more "), at);
-        }
+        theme::modal_marks(f, theme::around(inner), detail > 0, more);
         // Back and forward are always there, and dim with nowhere to go.
         let row = [
-            Button::new("Back", "\u{2190}", Action::History(false)).enabled(at > 0),
-            Button::new("Forward", "\u{2192}", Action::History(true)).enabled(at + 1 < len),
+            Button::new("Back", "\u{2190}", Action::History(Step::Back)).enabled(at > 0),
+            Button::new("Forward", "\u{2192}", Action::History(Step::Forward)).enabled(at + 1 < len),
             Button::new("Close", "Esc", Action::Close),
         ];
         self.buttons(f, Rect::new(buttons.x + 1, buttons.y, buttons.width.saturating_sub(1), 1), &row);
@@ -329,7 +346,7 @@ impl App {
     fn table_block(&mut self, area: Rect, name: &'static str, larger: Action) -> Block<'static> {
         let x = area.x.saturating_add(1).saturating_add(u16::try_from(name.len()).unwrap_or(0));
         let button = self.larger(x, area, larger);
-        Block::bordered().title(Line::from(vec![Span::raw(name), button, Span::raw(" ")]))
+        theme::pane().title(Line::from(vec![Span::raw(name), button, Span::raw(" ")]))
     }
 
     /// The open word's partners; returns the first row shown.
@@ -382,6 +399,13 @@ impl App {
         let cursor = cursor.map(|cursor| cursor.min(rows.len() - 1));
         let offset = cursor.map_or(offset, |cursor| scrolled(offset, cursor, page));
         let offset = offset.min(rows.len().saturating_sub(page));
+        let (above, below) = (offset > 0, offset + page < rows.len());
+        // On its own the table fills the modal: its arrows go on the modal's frame.
+        if cursor.is_some() {
+            theme::modal_marks(f, area, above, below);
+        } else {
+            theme::scroll_marks(f, theme::around(inner), above, below);
+        }
         let visible: Vec<(usize, Split)> = rows.into_iter().enumerate().skip(offset).take(page).collect();
         for (n, row) in self.split_table(f, inner, &visible, cursor) {
             self.hits.add(row, Action::Rack(Rows::Modal, n));
@@ -419,8 +443,10 @@ impl App {
     }
 }
 
-/// Draws a word's partners in `inner`, with their counts on the bottom edge
-/// of `area`. Returns each partner shown with its row, and the first row shown.
+/// Draws a word's partners in `inner`. With a cursor the table is on its own
+/// in a modal whose frame is `area`: its counts go on the frame's bottom edge
+/// where they fit beside the arrow. Returns each partner shown with its row,
+/// and the first row shown.
 fn partner_table(
     app: &App,
     f: &mut Frame,
@@ -438,21 +464,23 @@ fn partner_table(
         f.render_widget(Paragraph::new(message).style(dim()), inner);
         return (Vec::new(), 0);
     };
-    let edge = Rect::new(area.x + 1, area.bottom().saturating_sub(1), area.width.saturating_sub(2), 1);
-    f.render_widget(Paragraph::new(d.counts()), edge.intersection(area));
+    let counts = d.counts();
+    let room = usize::from((area.width.saturating_sub(3) / 2).saturating_sub(2));
+    if selected.is_some() && counts.chars().count() <= room {
+        let edge = Rect::new(area.x + 1, area.bottom().saturating_sub(1), area.width.saturating_sub(2), 1);
+        f.render_widget(Paragraph::new(counts), edge.intersection(area));
+    }
     let page = WordTable::page(inner);
     // The page follows the cursor, where there is one.
     let offset = selected.map_or(offset, |cursor| scrolled(offset, cursor, page));
     let offset = offset.min(d.order.len().saturating_sub(page));
     let table = WordTable {
-        ids: &d.order,
         offset,
         selected,
         partners: Some(d),
-        budget: app.show_budget,
         need: app.rack(),
-        built_fits: None,
-        level: None,
+        frame: selected.map(|_| area),
+        ..WordTable::new(&d.order)
     };
     let shown = table.render(&app.db, f, inner);
     (shown.into_iter().filter_map(|(n, row)| Some((*d.order.get(n)?, row))).collect(), offset)

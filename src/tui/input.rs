@@ -1,9 +1,11 @@
 //! Keyboard and mouse handling. Both end in `App::perform`.
 
 use super::field::Edit;
-use super::layout::{cells, stepped};
+use super::layout::{cells, paged, stepped};
 use super::search::{FIELDS, Field, SEARCH_ROWS, STAT_COLUMNS};
-use super::{Action, App, Focus, Pane, Popup, SORTS};
+use super::word::TableKind;
+use super::{Action, App, Focus, OPTIONS, Pane, Popup, SORTS, Step};
+use crate::data::LOADOUT_MAX;
 use crate::filter::Search;
 use crate::split::{SplitSearch, SplitSort};
 use crate::term::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -86,11 +88,22 @@ impl Focus {
 impl App {
     /// Does what a click or a key asked for.
     pub(super) fn perform(&mut self, action: Action) {
+        // What Help's rows do, they do to the browser behind it.
+        if self.popup == Some(Popup::Help)
+            && matches!(action, Action::Build | Action::Undo | Action::ToggleSplit)
+        {
+            self.popup = None;
+        }
+        // The cursor of Options goes to the row that was clicked.
+        if let Some(row) = OPTIONS.iter().position(|option| *option == action) {
+            self.options_cursor = row;
+        }
         match action {
             Action::Nothing => {}
+            Action::HelpTab(tab) => (self.help_tab, self.help_offset) = (tab, 0),
             // The quit question sits on top of whatever else is open.
             Action::Close if self.confirm_quit => self.confirm_quit = false,
-            Action::Close => self.popup = self.back.take(),
+            Action::Close => self.popup = self.back.pop(),
             Action::Quit => self.quit = true,
             Action::Undo => self.undo_build(),
             Action::Open(p) => {
@@ -103,7 +116,14 @@ impl App {
                     self.help_offset = 0;
                 }
                 // The loadout opened from the level goes back to it.
-                self.back = (p == Popup::Loadout && self.popup == Some(Popup::Level)).then_some(Popup::Level);
+                match (p, self.popup) {
+                    // And the search opened from the loadout, to the loadout.
+                    (Popup::Loadout, Some(from @ Popup::Level))
+                    | (Popup::Search, Some(from @ Popup::Loadout)) => {
+                        self.back.push(from);
+                    }
+                    _ => self.back.clear(),
+                }
                 if p == Popup::View {
                     self.sort_cursor = if self.split.on {
                         SplitSort::ALL.iter().position(|k| *k == self.split.sort).unwrap_or(0)
@@ -119,7 +139,8 @@ impl App {
             Action::Build if self.split.on => self.build_split(),
             Action::BuildWord(id) => {
                 // The split a modal shows is gone with the word's letters.
-                (self.popup, self.back) = (None, None);
+                self.popup = None;
+                self.back.clear();
                 self.build(id);
             }
             Action::Lock(id) => {
@@ -159,9 +180,11 @@ impl App {
                 self.refresh();
             }
             Action::SearchRow(i) => self.form.cursor = i,
-            Action::SearchAdjust(i, up) => self.adjust_search(i, up),
+            Action::SearchAdjust(i, step) => self.adjust_search(i, step),
             Action::StatToggle(i) => self.toggle_stat(i),
-            Action::ToggleBudget => self.show_budget = !self.show_budget,
+            Action::UsedGrid(grid) => self.grid_used = grid,
+            Action::Look(look) => self.rack_look = look,
+            Action::LoadoutGrid(grid) => self.grid = grid,
             Action::SearchPick(row, option) => self.pick(row, option),
             Action::CopySearch => {
                 let sql = self.search_text();
@@ -182,17 +205,8 @@ impl App {
             }
             Action::LevelClear => self.load_level(""),
             Action::UsedAdd => {
-                if self.on_loadout() {
-                    let word = self.loadout_modal.input.to_string();
-                    if let (None, Some((id, _))) = (self.loadout_problem(&word), self.db.get(&word)) {
-                        self.built.loadout.push(id);
-                        self.loadout_modal.cursor = self.built.loadout.len() - 1;
-                        self.loadout_modal.input.clear();
-                        self.loadout_changed();
-                    }
-                }
                 // No rack letters spent, no level rules applied.
-                else if let Some((id, _)) = self.db.get(&self.used_modal.input) {
+                if let Some((id, _)) = self.db.get(&self.used_modal.input) {
                     self.built.used.push(id);
                     self.used_modal.cursor = self.built.used.len() - 1;
                     self.used_modal.input.clear();
@@ -200,7 +214,14 @@ impl App {
                     self.refresh();
                 }
             }
-            Action::UsedRow(i) if self.on_loadout() => self.loadout_modal.cursor = i,
+            Action::Tile(i) => {
+                self.perform(Action::UsedRow(i));
+                let words = if self.on_loadout() { &self.built.loadout } else { &self.built.used };
+                if let Some(&id) = words.get(i) {
+                    self.open_word(id);
+                }
+            }
+            Action::UsedRow(i) if self.on_loadout() => self.loadout_modal.cursor = i.min(LOADOUT_MAX - 1),
             Action::UsedRow(i) => self.used_modal.cursor = i,
             Action::UsedRemove if self.on_loadout() => {
                 if self.loadout_modal.cursor < self.built.loadout.len() {
@@ -230,8 +251,16 @@ impl App {
                 self.refresh();
             }
             Action::Word(id) => self.open_word(id),
+            Action::Pick(row) => self.pick_building(row),
+            Action::LevelOf(id) => {
+                let word = self.unit(id).word.to_uppercase();
+                self.level_modal.input.set(&word);
+                self.level_modal.offset = 0;
+                self.popup = Some(Popup::Level);
+                self.back.clear();
+            }
             Action::Rack(rows, n) => self.open_rack(rows, n),
-            Action::History(forward) => self.history_step(forward),
+            Action::History(step) => self.history_step(step),
             Action::Table(kind, id) => self.open_table(kind, id),
         }
     }
@@ -248,6 +277,16 @@ impl App {
 
     pub(super) fn on_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Only typing into the boxes can go ahead of a search that is owed.
+        let typing = self.popup.is_none()
+            && !self.confirm_quit
+            && !ctrl
+            && matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace);
+        if self.stale && !typing {
+            let held = self.held;
+            self.settle();
+            self.held = held;
+        }
         if ctrl && key.code == KeyCode::Char('q') {
             return self.perform(Action::Quit);
         }
@@ -270,13 +309,19 @@ impl App {
             Popup::Help => self.key_help(key.code),
             Popup::Level => self.key_level(key),
             Popup::Search => self.key_search(key.code, ctrl),
-            Popup::Options => {
-                if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
-                    self.perform(Action::ToggleBudget);
+            Popup::Options => match key.code {
+                KeyCode::Up => self.options_cursor = self.options_cursor.saturating_sub(1),
+                KeyCode::Down => self.options_cursor = (self.options_cursor + 1).min(OPTIONS.len() - 1),
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    if let Some(&option) = OPTIONS.get(self.options_cursor) {
+                        self.perform(option);
+                    }
                 }
-            }
+                _ => {}
+            },
             Popup::View => self.key_sort(key.code),
-            Popup::Used | Popup::Loadout => self.key_used(key),
+            Popup::Used => self.key_used(key),
+            Popup::Loadout => self.key_loadout(key),
             Popup::Word => self.key_word(key.code),
         }
     }
@@ -287,6 +332,7 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let cmd = key.modifiers.contains(KeyModifiers::SUPER);
         let shortcut = match code {
             KeyCode::Char('l') if ctrl => Some(Popup::Level),
             KeyCode::Char('r') if ctrl => Some(Popup::Search),
@@ -315,8 +361,13 @@ impl App {
             // Shift scrolls the Details pane; its offset is clamped when drawn.
             // Shift with left or right turns the box under Details over.
             KeyCode::Left | KeyCode::Right if shift && !ctrl && !alt => {
-                return self.perform(Action::Side(!self.split.side));
+                return self.perform(Action::Side(self.split.side.other()));
             }
+            // With Command to either end of the list, with Option a page.
+            KeyCode::Up if cmd => return self.list.selected = 0,
+            KeyCode::Down if cmd => return self.list.selected = self.list_len().saturating_sub(1),
+            KeyCode::Up if alt => return self.move_by(-rows(self.list.page)),
+            KeyCode::Down if alt => return self.move_by(rows(self.list.page)),
             KeyCode::Up if shift => return self.detail.offset = self.detail.offset.saturating_sub(1),
             KeyCode::Down if shift => return self.detail.offset = self.detail.offset.saturating_add(1),
             KeyCode::Up => return self.move_by(-1),
@@ -329,7 +380,10 @@ impl App {
             _ => {}
         }
         match self.inputs.field_mut().edit(key) {
-            Edit::Changed => return self.refresh(),
+            Edit::Changed => {
+                self.stay = None;
+                return self.refresh();
+            }
             Edit::Moved => return,
             Edit::Ignored => {}
         }
@@ -343,25 +397,12 @@ impl App {
                 self.inputs.missing.clear();
             }
             self.inputs.field_mut().insert(c);
+            self.stay = None;
             self.refresh();
         }
     }
 
-    /// The help: the arrows scroll it, any other key closes it.
-    fn key_help(&mut self, code: KeyCode) {
-        // The offset is clamped when drawn.
-        let offset = &mut self.help_offset;
-        match code {
-            KeyCode::Up => *offset = offset.saturating_sub(1),
-            KeyCode::Down => *offset = offset.saturating_add(1),
-            KeyCode::PageUp => *offset = offset.saturating_sub(10),
-            KeyCode::PageDown => *offset = offset.saturating_add(10),
-            KeyCode::Home => *offset = 0,
-            KeyCode::End => *offset = usize::MAX,
-            _ => self.popup = None,
-        }
-    }
-
+    /// The level modal: Enter loads the level typed, the arrows scroll its preview.
     fn key_level(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // The preview's offset is clamped when drawn.
@@ -383,7 +424,7 @@ impl App {
     }
 
     /// Types into a box that takes one word, in capitals. True if the word changed.
-    fn type_word(input: &mut super::field::TextField, key: KeyEvent) -> bool {
+    pub(super) fn type_word(input: &mut super::field::TextField, key: KeyEvent) -> bool {
         match (input.edit(key), key.code) {
             (Edit::Changed, _) => true,
             (Edit::Ignored, KeyCode::Char(c))
@@ -417,8 +458,8 @@ impl App {
             (KeyCode::Down, Some(_)) => self.form.cursor = stepped(at, rows(STAT_COLUMNS), total),
             (KeyCode::Down, None) | (KeyCode::Right, Some(_)) => self.form.cursor = stepped(at, 1, total),
             (KeyCode::Left, Some(_)) => self.form.cursor = (at - 1).max(SEARCH_ROWS),
-            (KeyCode::Left, None) => self.adjust_search(at, false),
-            (KeyCode::Right | KeyCode::Char(' '), None) => self.adjust_search(at, true),
+            (KeyCode::Left, None) => self.adjust_search(at, Step::Back),
+            (KeyCode::Right | KeyCode::Char(' '), None) => self.adjust_search(at, Step::Forward),
             (KeyCode::Backspace | KeyCode::Delete, None) if FIELDS.get(at) == Some(&Field::Required) => {
                 self.search.rules.required = None;
                 self.refresh();
@@ -443,18 +484,55 @@ impl App {
 
     fn key_used(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let (modal, len) = if self.on_loadout() {
-            (&mut self.loadout_modal, self.built.loadout.len())
-        } else {
-            (&mut self.used_modal, self.built.used.len())
+        let (modal, len) = (&mut self.used_modal, self.built.used.len());
+        // The arrows move over the page as it lies. Only left from its left
+        // edge and right from its right turn it, to the same row of the next.
+        let (across, down) = if self.grid_used { (modal.across.max(1), modal.down.max(1)) } else { (1, len) };
+        let (at, per, last) = (modal.cursor, across * down, len.saturating_sub(1));
+        let (first, row, column) = (at / per.max(1) * per, at % per.max(1) / across, at % across);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let cmd = key.modifiers.contains(KeyModifiers::SUPER);
+        // With Option a page at a time, with Command to the first or the last:
+        // the grid's pages lie side by side, a table's one under the other.
+        let turn = match (key.code, self.grid_used) {
+            (KeyCode::Left, true) | (KeyCode::Up, false) => Some(false),
+            (KeyCode::Right, true) | (KeyCode::Down, false) => Some(true),
+            _ => None,
         };
+        if let Some(forward) = turn.filter(|_| alt || cmd) {
+            let per = if self.grid_used { per } else { 10 };
+            modal.cursor = paged(at, len, per, forward, cmd);
+            return;
+        }
         match key.code {
-            KeyCode::Up => modal.cursor = stepped(modal.cursor, -1, len),
-            KeyCode::Down => modal.cursor = stepped(modal.cursor, 1, len),
+            KeyCode::Up if row > 0 => modal.cursor = at - across,
+            KeyCode::Down if row + 1 < down && at + across < len => modal.cursor = at + across,
+            // From over a last row that is short, down goes to its end.
+            KeyCode::Down if row + 1 < down && first + (row + 1) * across < len => modal.cursor = last,
+            KeyCode::Up | KeyCode::Down => {}
+            KeyCode::Left if self.grid_used => {
+                if column > 0 {
+                    modal.cursor = at - 1;
+                } else if first > 0 {
+                    modal.cursor = first - per + row * across + across - 1;
+                }
+            }
+            KeyCode::Right if self.grid_used => {
+                if column + 1 < across {
+                    modal.cursor = (at + 1).min(last);
+                } else if first + per < len {
+                    modal.cursor = (first + per + row * across).min(last);
+                }
+            }
             // Delete is for the list; Backspace only ever edits the box.
             KeyCode::Delete => self.perform(Action::UsedRemove),
             KeyCode::Char('x') if ctrl => self.perform(Action::UsedClear),
             KeyCode::Enter if !modal.input.is_empty() => self.perform(Action::UsedAdd),
+            // A tile opens its word.
+            KeyCode::Enter if len > 0 => {
+                let at = modal.cursor;
+                self.perform(Action::Tile(at));
+            }
             KeyCode::Enter => self.perform(Action::Close),
             _ => {
                 Self::type_word(&mut modal.input, key);
@@ -463,7 +541,28 @@ impl App {
     }
 
     pub(super) fn on_mouse(&mut self, mouse: MouseEvent) {
+        if self.stale {
+            let held = self.held;
+            self.settle();
+            self.held = held;
+        }
         let at = Position::new(mouse.column, mouse.row);
+        // Turned sideways, or with Shift, the wheel scrolls the text box under
+        // it: what it shows, not where its cursor is.
+        let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        let sideways = match mouse.kind {
+            MouseEventKind::ScrollLeft => Some(-1),
+            MouseEventKind::ScrollRight => Some(1),
+            MouseEventKind::ScrollUp if shift => Some(-1),
+            MouseEventKind::ScrollDown if shift => Some(1),
+            _ => None,
+        };
+        if let Some(way) = sideways {
+            if let Some(Pane::Field { of, room, step }) = self.scrolls.at(at) {
+                self.typed_mut(of).scroll_by(way * step, usize::from(room));
+            }
+            return;
+        }
         let delta: isize = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 let hit = self.hits.at(at);
@@ -487,7 +586,7 @@ impl App {
             _ => return,
         };
         // The wheel acts on the pane under the pointer. Offsets are clamped when drawn.
-        let Some(pane) = self.scrolls.at(at) else {
+        let Some(pane) = self.scrolls.at_where(at, |pane| !matches!(pane, Pane::Field { .. })) else {
             return;
         };
         let partners = self.partner_data().map_or(0, |d| d.order.len());
@@ -495,7 +594,7 @@ impl App {
         match pane {
             Pane::List => self.move_by(delta),
             Pane::Detail => self.detail.offset = moved(self.detail.offset, usize::MAX),
-            Pane::BonusBox if self.split.side => {
+            Pane::BonusBox if self.split.side == TableKind::Splits => {
                 let len = self.split.beside.as_ref().map_or(0, |beside| beside.rows.len());
                 self.split.beside_offset = moved(self.split.beside_offset, len);
             }
@@ -519,10 +618,17 @@ impl App {
                     }
                 }
             }
-            Pane::UsedModal if self.on_loadout() => {
-                self.loadout_modal.cursor = moved(self.loadout_modal.cursor, self.built.loadout.len());
+            Pane::WordsModal if self.on_loadout() => self.move_pick(delta),
+            // A row of tiles at a time.
+            Pane::WordsModal if self.grid_used => {
+                let row = delta.signum() * rows(self.used_modal.across.max(1));
+                self.used_modal.cursor = stepped(self.used_modal.cursor, row, self.built.used.len());
             }
-            Pane::UsedModal => self.used_modal.cursor = moved(self.used_modal.cursor, self.built.used.len()),
+            Pane::WordsModal => self.used_modal.cursor = moved(self.used_modal.cursor, self.built.used.len()),
+            Pane::Field { .. } => {}
+            Pane::UsedDetail => {
+                self.used_modal.detail.offset = moved(self.used_modal.detail.offset, usize::MAX);
+            }
             Pane::SearchModal => self.form.offset = moved(self.form.offset, usize::MAX),
             Pane::HelpModal => self.help_offset = moved(self.help_offset, usize::MAX),
             Pane::LevelModal => {

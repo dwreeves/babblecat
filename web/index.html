@@ -10,6 +10,8 @@
         margin: 0;
         height: 100%;
         overflow: hidden;
+        /* A finger's drag is the page's to read: it scrolls the pane under it. */
+        touch-action: none;
         background: #0f172a;
         color: #e2e8f0;
         font-family: "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
@@ -23,6 +25,38 @@
       #grid {
         cursor: default;
         user-select: none;
+      }
+      /* What a phone's keyboard types into: out of sight, and of a size no browser zooms in on. */
+      #keys {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        border: 0;
+        opacity: 0;
+        font-size: 16px;
+        pointer-events: none;
+      }
+      #keyboard {
+        display: none;
+        position: fixed;
+        right: 8px;
+        bottom: 8px;
+        padding: 6px 12px;
+        border: 0;
+        border-radius: 6px;
+        background: #cbd5e1;
+        color: #0f172a;
+        font: inherit;
+        font-size: 20px;
+        opacity: 0.85;
+      }
+      @media (pointer: coarse) {
+        #keyboard {
+          display: block;
+        }
       }
       /* The grid's rows, and the row ratzilla measures a cell with: the page's own type. */
       pre {
@@ -45,5 +79,23 @@
   </head>
   <body>
     <div id="status">Loading babblecat...</div>
+    <input id="keys" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
+    <button id="keyboard" type="button" aria-label="Keyboard">&#x2328;</button>
+    <script>
+      const keys = document.getElementById("keys");
+      // The button stays out of the keyboard's way of taking focus back.
+      document.getElementById("keyboard").addEventListener("click", () => {
+        if (document.activeElement === keys) keys.blur();
+        else keys.focus();
+      });
+      // A press anywhere else leaves the keyboard up.
+      window.addEventListener("mousedown", (event) => {
+        if (event.target.id !== "keyboard") event.preventDefault();
+      });
+      // A phone's keyboard covers the page without resizing it: only this says so.
+      if (window.visualViewport) {
+        visualViewport.addEventListener("resize", () => window.dispatchEvent(new Event("resize")));
+      }
+    </script>
   </body>
 </html>

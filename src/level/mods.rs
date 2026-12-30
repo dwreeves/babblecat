@@ -1,5 +1,6 @@
 //! The difficulty tiers and the table of modifiers a level can roll.
 
+use crate::data::{rating_of, word_points};
 use std::fmt;
 
 /// A level's difficulty, easiest first.
@@ -42,6 +43,11 @@ impl Tier {
         const FLOORS: [f32; 7] = [13.0, 17.0, 21.0, 26.0, 31.0, 36.0, 42.0];
         let passed = FLOORS.iter().filter(|&&floor| score >= floor).count();
         Tier::ALL.get(passed).copied().unwrap_or(Tier::Void)
+    }
+
+    /// The tier of the level a word makes.
+    pub(super) fn of_word(word: &str) -> Tier {
+        Tier::of_score(rating_of(word_points(word), word.len()))
     }
 
     /// 0 for the easiest tier up to 7 for the hardest.

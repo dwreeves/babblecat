@@ -9,8 +9,8 @@
 //! that each set is met once, and carries down the list of words the letters
 //! left can still spell. Only the best few are kept, but all are counted.
 
-use crate::data::{Db, Kind, LetterCounts, UnitId};
-use crate::filter::WordKind;
+use crate::data::{Db, LetterCounts, UnitId};
+use crate::filter::{Unique, WordKind};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -74,20 +74,38 @@ impl SplitSearch {
     }
 }
 
-/// The level rules that hold between the words built in one level.
+/// What holds between the words of a split, and what the split must hold.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Limits {
-    pub(crate) unique_tower_letter: bool,
-    pub(crate) unique_tower_len: bool,
-    pub(crate) unique_mod_len: bool,
-    /// Not a level rule: what is asked of a split, a bit each. Some word of it must
-    /// have each: a stat, the condition.
+    /// The level's rules between the words built together.
+    pub(crate) unique: Unique,
+    /// What is asked of a split, a bit each. Some word of it must have each:
+    /// a stat, the condition.
     pub(crate) stats: u64,
-    /// Nor this: how many patterns a split must match, each with a word of its
-    /// own, so that the same pattern twice asks for two words.
+    /// How many patterns a split must match, each with a word of its own, so
+    /// that the same pattern twice asks for two words.
     pub(crate) patterns: u32,
-    /// Nor these: the words every split must hold. They must be among the candidates.
+    /// The words every split must hold. They must be among the candidates.
     pub(crate) with: Vec<UnitId>,
+}
+
+/// A word a split may use, which must fit the rack, and what it has of what
+/// is asked of a split.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Candidate {
+    pub(crate) id: UnitId,
+    /// Which of `Limits::stats` it has, a bit each.
+    pub(crate) stats: u64,
+    /// Which of the patterns it matches, a bit each.
+    pub(crate) patterns: u16,
+}
+
+impl Candidate {
+    /// A word with nothing that is asked of a split.
+    #[cfg(test)]
+    pub(crate) fn plain(id: UnitId) -> Candidate {
+        Candidate { id, stats: 0, patterns: 0 }
+    }
 }
 
 /// One way to spend the rack.
@@ -190,10 +208,10 @@ impl Word {
     fn clashes(&self, other: &Word, limits: &Limits) -> bool {
         match (self.kind, other.kind) {
             (WordKind::Tower, WordKind::Tower) => {
-                (limits.unique_tower_letter && self.initial == other.initial)
-                    || (limits.unique_tower_len && self.len == other.len)
+                (limits.unique.tower_letter && self.initial == other.initial)
+                    || (limits.unique.tower_len && self.len == other.len)
             }
-            (WordKind::Mod, WordKind::Mod) => limits.unique_mod_len && self.len == other.len,
+            (WordKind::Mod, WordKind::Mod) => limits.unique.mod_len && self.len == other.len,
             _ => false,
         }
     }
@@ -349,23 +367,15 @@ impl Walk<'_> {
 
 /// The letters of `rack` that `words` leave over, uppercase.
 fn left_over(db: &Db, rack: &LetterCounts, words: &[UnitId]) -> String {
-    let mut out = String::new();
-    for (slot, (letter, have)) in rack.iter().enumerate() {
-        let used: u32 =
-            words.iter().map(|&id| u32::from(db[id].counts.counts().nth(slot).unwrap_or(0))).sum();
-        for _ in used..u32::from(have) {
-            out.push(letter.to_ascii_uppercase());
-        }
-    }
-    out
+    let used: String = words.iter().map(|&id| db[id].word.as_str()).collect();
+    rack.missing_from(&LetterCounts::of(&used))
 }
 
-/// Every split of `rack` into words of `candidates`, which must each fit it
-/// and come with the stats they have (see `Limits::stats`):
-/// the best `keep` of them by `sort`, and how many there are.
+/// Every split of `rack` into words of `candidates`: the best `keep` of them
+/// by `sort`, and how many there are.
 pub(crate) fn splits(
     db: &Db,
-    candidates: &[(UnitId, u64, u16)],
+    candidates: &[Candidate],
     rack: &LetterCounts,
     search: &SplitSearch,
     sort: SplitSort,
@@ -374,7 +384,7 @@ pub(crate) fn splits(
 ) -> Splits {
     let mut words: Vec<Word> = candidates
         .iter()
-        .map(|&(id, stats, patterns)| {
+        .map(|&Candidate { id, stats, patterns }| {
             let u = &db[id];
             Word {
                 stats,
@@ -383,11 +393,8 @@ pub(crate) fn splits(
                 need: Packed::of(&u.counts),
                 len: u32::try_from(u.word.len()).unwrap_or(u32::MAX),
                 points: u.points,
-                kind: match u.kind() {
-                    Kind::Tower => WordKind::Tower,
-                    Kind::Harvester => WordKind::Harvester,
-                    _ => WordKind::Mod,
-                },
+                // Whatever is no building is spent like a mod.
+                kind: WordKind::of(u.kind()).unwrap_or(WordKind::Mod),
                 initial: u.word.bytes().next().unwrap_or(0),
             }
         })
@@ -462,8 +469,9 @@ mod tests {
     use crate::testing::fixture;
     use std::collections::BTreeSet;
 
-    fn all_words(db: &Db, rack: &LetterCounts) -> Vec<(UnitId, u64, u16)> {
-        db.iter().filter(|(_, u)| u.counts.missing_from(rack).is_empty()).map(|(id, _)| (id, 0, 0)).collect()
+    fn all_words(db: &Db, rack: &LetterCounts) -> Vec<Candidate> {
+        let fits = |(_, u): &(UnitId, &crate::data::Unit)| u.counts.missing_from(rack).is_empty();
+        db.iter().filter(fits).map(|(id, _)| Candidate::plain(id)).collect()
     }
 
     fn names(db: &Db, split: &Split) -> Vec<String> {
@@ -537,7 +545,7 @@ mod tests {
             let sets: BTreeSet<Vec<String>> = found.rows.iter().map(|s| names(&db, s)).collect();
             // Each split once, and the same ones.
             assert_eq!(sets.len(), found.rows.len(), "{letters}");
-            let ids: Vec<UnitId> = words.iter().map(|&(id, ..)| id).collect();
+            let ids: Vec<UnitId> = words.iter().map(|word| word.id).collect();
             assert_eq!(sets, brute(&db, &rack, &ids), "{letters}");
             // Best first, with the sums right.
             assert!(found.rows.windows(2).all(|pair| pair[0].points >= pair[1].points));

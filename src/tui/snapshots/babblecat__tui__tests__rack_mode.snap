@@ -2,18 +2,20 @@
 source: src/tui/tests.rs
 expression: shown
 ---
-┌Rack──────────────────────────────┐┌Pattern───────────────┐┌Condition───────────────────────────────────────────────────────────────────────────────┐
-│SOUPNEWFRYX                       ││                      ││                                                                                        │
-└──────────────────────────────────┘└──────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────┘
+┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐
+│ S ││ O ││ U ││ P ││ N ││ E ││ W ││ F ││ R ││ Y ││ X │
+└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘
+┌ Pattern ─────────────┐┌ Condition ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                      ││                                                                                                                            │
+└──────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  Level: none
  Kind: all   Sort: total points   Search: none   Matches: 2
  Loadout (0/5):
  Used (0):
 ┌ Rack splits ───────────────────────────────────────────────────────────────┐┌ Details ─────────────────────────────────────────────────────────────┐
-│  Words                                 Pts Twr Hrv Mod Crs Len Left   Bonus││3 words   Points: 21   Left: X                                        │
-│  SOUP FRY NEW                           21   0   1   2       4 X          2││SEMANTIC BONUSES (2): FRY → SOUP (+50%), NEW → SOUP (+50%)            │
-│  FORE                                    7   1   0   0       4 7           ││                                                                      │
-│                                                                            ││SOUP (harvester)                                              ▄█▀▀█▄  │
+│  Words            Pts Twr Hrv Mod Left   Stats                             ││3 words   Points: 21   Left: X                                        │
+│  SOUP FRY NEW !♥⭑  21   0   1   2 X      Multi-Harvest, Dmg, Atk Spd       ││                                                                      │
+│  FORE               7   1   0   0 7      Range, Pierce                     ││SOUP (harvester)                                              ▄█▀▀█▄  │
 │                                                                            ││HARVESTS: ore                                                 ▀██▄    │
 │                                                                            ││HP:       120                                                 ▄▄ ▀██  │
 │                                                                            ││ARMOR:    0                                                    ▀▀▀▀   │
@@ -22,18 +24,17 @@ expression: shown
 │                                                                            ││RANGE:    3                                                           │
 │                                                                            ││SPECIAL:  Multi-Harvest 1.54                                          │
 │                                                                            ││♥ favorite  ● unlocked  ⭑ mastered                                    │
+│                                                                            ││SEMANTIC BONUSES: FRY (+50%), NEW (+50%)                              │
 │                                                                            ││ Build   Lock                                                         │
 │                                                                            ││                                                                      │
 │                                                                            ││FRY (mod)                                                             │
 │                                                                            ││+19 Dmg                                                               │
 │                                                                            ││♥ favorite  · known                                                   │
+│                                                                            ││SEMANTIC BONUSES: SOUP (+50%)                                         │
 │                                                                            ││ Build   Lock                                                         │
 │                                                                            ││                                                                      │
 │                                                                            ││NEW (mod)                                                             │
 │                                                                            ││+.2 Atk Spd                                                           │
 │                                                                            ││· known                                                               │
-│                                                                            ││ Build   Lock                                                         │
-│                                                                            ││                                                                      │
-│                                                                            ││                                                                      │
-└────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
- Build all Enter   Undo ^Z   Word mode ^S   Level ^L   Advanced search ^R   Sort ^K   Loadout ^D   Used words ^T   Options ^O   Help ^G   Quit ^Q
+└────────────────────────────────────────────────────────────────────────────┘└───────────────────────────────── ▼ ──────────────────────────────────┘
+                                  Enter build   ^S word mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit

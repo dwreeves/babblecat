@@ -5,15 +5,14 @@ use super::glyph::{glyph_lines, glyph_small};
 use super::layout::{cells, centered, scrolled, wrap_around};
 use super::table::WordTable;
 use super::theme::{
-    self, ORANGE, accent, changed, dim, goal_line, kind_color, marks_line, pct, styled, typing,
+    self, ORANGE, accent, changed, dim, goal_line, kind_color, marks_line, pane, pct, styled, typing,
 };
-use super::{Action, App, Focus, Pane, Popup};
-use crate::data::UnitId;
-use crate::data::{LOADOUT_MAX, LetterCounts};
+use super::{Action, App, Focus, Pane, Popup, Typed};
+use crate::data::{Counterpart, LOADOUT_MAX, LetterCounts, UnitId};
 use crate::filter::Search;
 use crate::level::Level;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
@@ -46,11 +45,37 @@ struct Icon {
     width: u16,
 }
 
+/// Under this many columns the panes are stacked.
+const NARROW: u16 = 70;
+
+/// The space between two keys of the line of them.
+const KEY_GAP: u16 = 3;
+
+/// A key's width in the line of keys: the key, a space, what it does.
+fn key_width(key: &Button) -> u16 {
+    cells(key.key.chars().count() + 1 + key.label.chars().count())
+}
+
+/// The keys as `keys` draws them across `width`: line by line, and each line's width.
+fn key_rows<'a, 'b>(keys: &'a [Button<'b>], width: u16) -> Vec<(u16, Vec<&'a Button<'b>>)> {
+    let mut rows: Vec<(u16, Vec<&Button>)> = vec![(0, Vec::new())];
+    for key in keys {
+        let w = key_width(key);
+        match rows.last_mut() {
+            Some((taken, row)) if row.is_empty() || *taken + KEY_GAP + w <= width => {
+                *taken += if row.is_empty() { w } else { KEY_GAP + w };
+                row.push(key);
+            }
+            _ => rows.push((w, vec![key])),
+        }
+    }
+    rows
+}
+
 impl App {
     /// Draws a row of buttons, wrapping onto the following lines of `area`.
     pub(super) fn buttons(&mut self, f: &mut Frame, area: Rect, buttons: &[Button]) {
-        // Fixed colors, so the buttons read the same on a light or dark terminal.
-        let face = Style::new().fg(Color::Rgb(15, 23, 42)).bg(Color::Rgb(203, 213, 225));
+        let face = theme::button();
         let (mut x, mut y) = (area.x, area.y);
         // A button that can't be used keeps its place, faded.
         let off = Style::new().fg(Color::Rgb(100, 116, 139)).bg(Color::Rgb(51, 65, 85));
@@ -79,6 +104,26 @@ impl App {
         }
     }
 
+    /// Draws the line of keys under the browser, centered: each key, then what
+    /// it does, dimmer. A click does it too.
+    fn keys(&mut self, f: &mut Frame, area: Rect, keys: &[Button]) {
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        for ((taken, row), y) in key_rows(keys, area.width).into_iter().zip(area.y..area.bottom()) {
+            let mut x = area.x + area.width.saturating_sub(taken) / 2;
+            for key in row {
+                let line = Line::from(vec![
+                    Span::styled(key.key, bold),
+                    Span::raw(" "),
+                    Span::styled(key.label, dim()),
+                ]);
+                let at = Rect::new(x, y, key_width(key), 1).intersection(area);
+                f.render_widget(Paragraph::new(line), at);
+                self.hits.add(at, key.action);
+                x += key_width(key) + KEY_GAP;
+            }
+        }
+    }
+
     /// Opens a modal frame and returns the area inside it. Clicks outside close it.
     pub(super) fn modal(&mut self, f: &mut Frame, title: String, w: u16, h: u16) -> Rect {
         let rect = centered(f.area(), w, h);
@@ -96,14 +141,32 @@ impl App {
     pub(super) fn draw(&mut self, f: &mut Frame) {
         self.hits.clear();
         self.scrolls.clear();
+        // The keys most used; Help has the rest.
+        // The same width either way, so the line of keys never shifts.
+        let mode = if self.split.on { "word mode" } else { "rack mode" };
+        let mut keys = vec![
+            Button::new("build", "Enter", Action::Build),
+            Button::new(mode, "^S", Action::ToggleSplit),
+            Button::new("level", "^L", Action::Open(Popup::Level)),
+            Button::new("search", "^R", Action::Open(Popup::Search)),
+            Button::new("loadout", "^D", Action::Open(Popup::Loadout)),
+            Button::new("help", "^G", Action::Open(Popup::Help)),
+        ];
+        // A page has nothing to quit to.
+        if cfg!(feature = "native") {
+            keys.push(Button::new("quit", "^Q", Action::Quit));
+        }
+        // Too narrow for two panes side by side: a phone held upright, say.
+        let narrow = f.area().width < NARROW;
+        // The rack has a row of tiles to itself where there is the width for it.
         let [inputs, level, status, loadout, used, body, footer] = Layout::vertical([
-            Constraint::Length(3),
+            Constraint::Length(if narrow || self.rack_look.tile().is_none() { 3 } else { 6 }),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(5),
-            Constraint::Length(2),
+            Constraint::Length(cells(key_rows(&keys, f.area().width).len())),
         ])
         .areas(f.area());
 
@@ -114,8 +177,9 @@ impl App {
         f.render_widget(Paragraph::new(Line::from(spans)), loadout);
         self.hits.add(loadout, Action::Open(Popup::Loadout));
         self.draw_used_line(f, used);
+        let across = if narrow { Direction::Vertical } else { Direction::Horizontal };
         let [list, right] =
-            Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)]).areas(body);
+            Layout::new(across, [Constraint::Percentage(52), Constraint::Percentage(48)]).areas(body);
         let [detail, bonuses] =
             Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(right);
         if self.split.on {
@@ -127,35 +191,26 @@ impl App {
             self.draw_detail(f, detail);
             self.draw_bonus_box(f, bonuses);
         }
-        let (build, mode) =
-            if self.split.on { ("Build all", "Word mode") } else { ("Build word", "Rack mode") };
-        let buttons = [
-            Button::new(build, "Enter", Action::Build),
-            Button::new("Undo", "^Z", Action::Undo),
-            Button::new(mode, "^S", Action::ToggleSplit),
-            Button::new("Level", "^L", Action::Open(Popup::Level)),
-            Button::new("Advanced search", "^R", Action::Open(Popup::Search)),
-            Button::new("Sort", "^K", Action::Open(Popup::View)),
-            Button::new("Loadout", "^D", Action::Open(Popup::Loadout)),
-            Button::new("Used words", "^T", Action::Open(Popup::Used)),
-            Button::new("Options", "^O", Action::Open(Popup::Options)),
-            Button::new("Help", "^G", Action::Open(Popup::Help)),
-            Button::new("Quit", "^Q", Action::Quit),
-        ];
-        self.buttons(f, footer, &buttons);
+        self.keys(f, footer, &keys);
         match self.popup {
             None => {}
             Some(Popup::Level) => self.draw_level(f),
             Some(Popup::Search) => self.draw_search(f),
             Some(Popup::View) => self.draw_view(f),
             Some(Popup::Options) => self.draw_options(f),
-            Some(Popup::Used | Popup::Loadout) => self.draw_used(f),
+            Some(Popup::Used) => self.draw_used(f),
+            Some(Popup::Loadout) => self.draw_loadout(f),
             Some(Popup::Word) => self.draw_word_modal(f),
             Some(Popup::Help) => self.draw_help(f),
         }
         if self.confirm_quit {
             self.draw_confirm_quit(f);
         }
+    }
+
+    /// What the wheel finds over the text box drawn in `area`.
+    pub(super) fn field_pane(of: Typed, area: Rect) -> Pane {
+        Pane::Field { of, room: area.width.saturating_sub(3), step: 3 }
     }
 
     /// Draws a text box and returns its area. The focused one shows the cursor.
@@ -182,25 +237,82 @@ impl App {
         used: Option<&LetterCounts>,
     ) {
         // One cell is kept free for the cursor after the last character.
-        let (shown, column) = field.view(usize::from(area.width.saturating_sub(3)));
-        let mut taken = [0u8; 256];
-        let letters = shown.bytes().map(|letter| {
-            let n = taken.get_mut(usize::from(letter.to_ascii_lowercase()));
-            let marked = n.is_some_and(|n| {
-                *n = n.saturating_add(1);
-                used.is_some_and(|used| *n <= used.get(letter))
-            });
+        let view = field.view(usize::from(area.width.saturating_sub(3)));
+        let none = LetterCounts::default();
+        let covered = used.unwrap_or(&none).cover(field.as_str()).skip(view.start).take(view.text.len());
+        let letters = covered.map(|(letter, marked)| {
             let style = if marked { Style::new().fg(ORANGE) } else { Style::new() };
             Span::styled(char::from(letter).to_string(), style)
         });
         let shown = Line::from(letters.collect::<Vec<_>>());
         f.render_widget(Paragraph::new(shown).style(style).block(block), area);
-        if on {
+        if let Some(column) = view.cursor.filter(|_| on) {
             f.set_cursor_position((area.x + 1 + cells(column), area.y + 1));
         }
     }
 
+    /// The rack as a row of tiles, a letter to each, typed into like any box.
+    /// The tiles of the letters the selected word would take have an orange edge.
+    fn draw_rack(&mut self, f: &mut Frame, area: Rect, on: bool) {
+        let across = self.rack_look.tile().unwrap_or(3);
+        let pad = if across >= 5 { " " } else { "" };
+        let line = "\u{2500}".repeat(usize::from(across) - 2);
+        let room = usize::from(area.width / across).saturating_sub(1).max(1);
+        let view = self.inputs.letters.view(room);
+        let used = self.selected_letters().unwrap_or_default();
+        // Which letters the word takes is counted from the rack's first, in sight or not.
+        let covered: Vec<(u8, bool)> = used.cover(self.inputs.letters.as_str()).collect();
+        let last = view.start + view.text.len();
+        let rest = if on { Style::new() } else { dim() };
+        let (mut top, mut middle, mut bottom) = (Vec::new(), Vec::new(), Vec::new());
+        for &(letter, marked) in covered.iter().skip(view.start).take(view.text.len()) {
+            // Only the tile's edge says so: the letter stays as it is.
+            let edge = if marked { Style::new().fg(ORANGE) } else { rest };
+            let face = Style::new().add_modifier(Modifier::BOLD);
+            top.push(Span::styled(format!("\u{250c}{line}\u{2510}"), edge));
+            middle.extend([
+                Span::styled(format!("\u{2502}{pad}"), edge),
+                Span::styled(char::from(letter).to_string(), face),
+                Span::styled(format!("{pad}\u{2502}"), edge),
+            ]);
+            bottom.push(Span::styled(format!("\u{2514}{line}\u{2518}"), edge));
+        }
+        if covered.is_empty() {
+            middle.push(Span::styled("   Rack", dim()));
+        }
+        f.render_widget(Paragraph::new(vec![Line::from(top), Line::from(middle), Line::from(bottom)]), area);
+        // An arrow on the first or last tile's edge where letters are cut off:
+        // orange when one the word takes is among them.
+        let cut = |f: &mut Frame, x: u16, text: &'static str, hidden: &[(u8, bool)]| {
+            let face = theme::arrow();
+            let face = if hidden.iter().any(|&(_, marked)| marked) { face.bg(ORANGE) } else { face };
+            let at = Rect::new(x, area.y + 1, 1, 1).intersection(area);
+            if !hidden.is_empty() {
+                f.render_widget(Paragraph::new(text).style(face), at);
+            }
+        };
+        cut(f, area.x, "\u{25c0}", covered.get(..view.start).unwrap_or_default());
+        let edge = area.x + (cells(view.text.len()) * across).saturating_sub(1);
+        cut(f, edge, "\u{25b6}", covered.get(last..).unwrap_or_default());
+        if let Some(column) = view.cursor.filter(|_| on) {
+            // On the tile the next letter goes in front of, or where the next tile will be.
+            f.set_cursor_position((area.x + cells(column) * across + across / 2, area.y + 1));
+        }
+        self.hits.add(area, Action::Focus(Focus::Letters));
+        let of = Typed::Main(Focus::Letters);
+        self.scrolls.add(area, Pane::Field { of, room: cells(room), step: 1 });
+    }
+
     fn draw_inputs(&mut self, f: &mut Frame, area: Rect) {
+        // Tall enough for it: the rack is tiles across the top, and the rest go under it.
+        let tiles = area.height >= 6;
+        let area = if tiles {
+            let on = self.inputs.focus == Focus::Letters && self.popup.is_none() && !self.confirm_quit;
+            self.draw_rack(f, Rect { height: 3, ..area }, on);
+            Rect { y: area.y + 3, height: area.height - 3, ..area }
+        } else {
+            area
+        };
         let fields = [
             (Focus::Letters, "Rack", &self.inputs.letters, Constraint::Percentage(24)),
             (Focus::Missing, "Off by", &self.inputs.missing, Constraint::Length(11)),
@@ -208,22 +320,36 @@ impl App {
             (Focus::Condition, "Condition", &self.inputs.condition, Constraint::Min(10)),
         ];
         // A split spends the rack: no word of it can be short of a letter.
-        let fields: Vec<_> =
-            fields.into_iter().filter(|field| !(self.split.on && field.0 == Focus::Missing)).collect();
+        let fields: Vec<_> = fields
+            .into_iter()
+            .filter(|field| !(self.split.on && field.0 == Focus::Missing))
+            .filter(|field| !(tiles && field.0 == Focus::Letters))
+            .collect();
         let areas = Layout::horizontal(fields.iter().map(|field| field.3)).split(area);
-        let red = Style::new().fg(Color::Red);
         let used = self.selected_letters();
         // A condition that fails says why on its own box; the list keeps the last good search.
         let failed = self.list.error.as_deref().filter(|_| !self.inputs.condition.is_empty());
         for ((focus, title, field, _), &area) in fields.into_iter().zip(areas.iter()) {
             let on = self.inputs.focus == focus && self.popup.is_none() && !self.confirm_quit;
-            let mut block = Block::bordered().title(title).border_style(if on { typing() } else { dim() });
+            // At rest the border steps back and the name does not.
+            let name = Line::styled(
+                format!(" {title} "),
+                if on { typing() } else { Style::new().fg(Color::Reset).remove_modifier(Modifier::DIM) },
+            );
+            let mut block = Block::bordered().title(name).border_style(if on {
+                typing()
+            } else {
+                typing().add_modifier(Modifier::DIM)
+            });
             if let Some(error) = failed.filter(|_| focus == Focus::Condition) {
-                block = block.border_style(red).title_bottom(Line::styled(format!(" {error} "), red));
+                block = block
+                    .border_style(theme::error())
+                    .title_bottom(Line::styled(format!(" {error} "), theme::error()));
             }
             let used = used.as_ref().filter(|_| focus == Focus::Letters);
             Self::text_box_marking(f, area, block, field, Style::new(), on, used);
             self.hits.add(area, Action::Focus(focus));
+            self.scrolls.add(area, Self::field_pane(Typed::Main(focus), area));
         }
     }
 
@@ -280,13 +406,10 @@ impl App {
             spans.push(Span::styled("   Known only", accent()));
         }
         if let Some(e) = self.list.error.as_ref().filter(|_| self.inputs.condition.is_empty()) {
-            spans.push(Span::styled(format!("   Search failed: {e}"), Style::new().fg(Color::Red)));
+            spans.push(Span::styled(format!("   Search failed: {e}"), theme::error()));
         }
         if let Some(e) = &self.index.error {
-            spans.push(Span::styled(
-                format!("   Semantic bonuses unavailable: {e}"),
-                Style::new().fg(Color::Red),
-            ));
+            spans.push(Span::styled(format!("   Semantic bonuses unavailable: {e}"), theme::error()));
         } else if let Some(done) = self.index.building() {
             spans.push(Span::styled(format!("   Building semantic index {done}%"), dim()));
         }
@@ -317,6 +440,7 @@ impl App {
     }
 
     fn draw_used_line(&mut self, f: &mut Frame, area: Rect) {
+        self.hits.add(area, Action::Open(Popup::Used));
         let mut spans = vec![Span::styled(format!(" Used ({}): ", self.built.used.len()), dim())];
         for &id in &self.built.used {
             let u = self.unit(id);
@@ -324,25 +448,21 @@ impl App {
             spans.push(Span::raw("  "));
         }
         f.render_widget(Paragraph::new(Line::from(spans)), area);
-        self.hits.add(area, Action::Open(Popup::Used));
     }
 
     fn draw_list(&mut self, f: &mut Frame, area: Rect) {
         self.scrolls.add(area, Pane::List);
-        let block = Block::bordered().title(" Words ");
+        let block = pane().title(" Words ");
         let inner = block.inner(area);
         f.render_widget(block, area);
         self.list.page = WordTable::page(inner);
         self.list.offset = scrolled(self.list.offset, self.list.selected, self.list.page);
         let table = WordTable {
-            ids: &self.list.ids,
             offset: self.list.offset,
             selected: Some(self.list.selected),
-            partners: None,
-            budget: self.show_budget,
             need: self.rack().filter(|_| self.allowance() > 0),
             built_fits: (!self.built.best.is_empty()).then_some(&self.built.fits),
-            level: None,
+            ..WordTable::new(&self.list.ids)
         };
         let shown = table.render(&self.db, f, inner);
         for (n, row) in shown {
@@ -352,19 +472,26 @@ impl App {
 
     fn draw_detail(&mut self, f: &mut Frame, area: Rect) {
         self.scrolls.add(area, Pane::Detail);
-        let block = Block::bordered().title(" Details ");
         let Some(id) = self.selected_id() else {
+            let block = pane().title(" Details ");
             f.render_widget(Paragraph::new("No words match.").block(block), area);
             return;
         };
+        // The word opens on its own, larger.
+        let larger = self.larger(area.x + 10, area, Action::Word(id));
+        let block = pane().title(Line::from(vec![Span::raw(" Details "), larger, Span::raw(" ")]));
         if self.detail.unit != Some(id) {
             self.detail.unit = Some(id);
             self.detail.offset = 0;
         }
-        let inner = block.inner(area);
+        // The last line is the word's buttons.
+        let [inner, below] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(block.inner(area));
         let (offset, more) = self.draw_word(f, inner, id, self.detail.offset);
         self.detail.offset = offset;
-        f.render_widget(if more { block.title_bottom(" scroll for more ") } else { block }, area);
+        f.render_widget(block, area);
+        theme::scroll_marks(f, area, offset > 0, more);
+        self.buttons(f, below, &[Button::new("Level", "", Action::LevelOf(id))]);
         // The word itself opens its modal.
         if offset == 0 {
             let width = cells(self.unit(id).word.len());
@@ -373,6 +500,22 @@ impl App {
     }
 
     /// Everything Details says of a word.
+    /// The top of a word's card, the same wherever the word is shown: its
+    /// name and kind, its stats, its marks, and that it is cursed if it is.
+    pub(super) fn card_head(&self, id: UnitId) -> Vec<Line<'static>> {
+        let u = &self.db[id];
+        let mut lines = vec![Line::from(vec![
+            Span::styled(u.word.to_uppercase(), Style::new().fg(ORANGE).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" ({})", u.kind().label()), dim()),
+        ])];
+        lines.extend(u.card().iter().map(|l| styled(l, true)));
+        lines.extend(marks_line(self.db.save.marks(&u.word)));
+        if self.db.cursed.contains(&u.word) {
+            lines.push(Line::styled("CURSED", Style::new().fg(Color::Magenta)));
+        }
+        lines
+    }
+
     pub(super) fn word_lines(&mut self, id: UnitId) -> Vec<Line<'static>> {
         // The goals that master the word, worked out the first time it is shown.
         let goals = {
@@ -381,15 +524,7 @@ impl App {
         };
         let u = &self.db[id];
         let label = |text: &str| Span::styled(text.to_string(), dim());
-        let mut lines = vec![Line::from(vec![
-            Span::styled(u.word.to_uppercase(), Style::new().fg(ORANGE).add_modifier(Modifier::BOLD)),
-            label(&format!(" ({})", u.kind().label())),
-        ])];
-        lines.extend(u.card().iter().map(|l| styled(l, true)));
-        lines.extend(marks_line(self.db.save.marks(&u.word)));
-        if self.db.cursed.contains(&u.word) {
-            lines.push(Line::styled("CURSED", Style::new().fg(Color::Red)));
-        }
+        let mut lines = self.card_head(id);
         if !u.definition.is_empty() {
             lines.push(Line::default());
             lines.push(Line::from(vec![
@@ -409,8 +544,8 @@ impl App {
             }
         }
         // What mastery changes: the rows that differ without it, or would with it.
-        if let Some((other, with)) = self.db.other(id) {
-            let (now, then) = (u.card(), other.card());
+        if let Some(other) = self.db.other(id) {
+            let (now, then) = (u.card(), other.unit().card());
             let changed: Vec<Line> = now
                 .iter()
                 .zip(&then)
@@ -419,7 +554,10 @@ impl App {
                 .collect();
             if !changed.is_empty() {
                 lines.push(Line::default());
-                lines.push(Line::from(label(if with { "WITH MASTERY:" } else { "WITHOUT MASTERY:" })));
+                lines.push(Line::from(label(match other {
+                    Counterpart::Mastered(_) => "WITH MASTERY:",
+                    Counterpart::Plain(_) => "WITHOUT MASTERY:",
+                })));
                 lines.extend(changed);
             }
         }
@@ -466,7 +604,7 @@ impl App {
         let lines = wrap_around(lines, full.saturating_sub(taken), icon_rows, full);
         // Scrolling stops at the end of the wrapped text.
         let skip = offset.min(lines.len().saturating_sub(height));
-        let more = lines.len() > height;
+        let more = skip + height < lines.len();
         f.render_widget(Paragraph::new(lines).scroll((cells(skip), 0)), inner);
         // The letter scrolls away with the text beside it.
         if let Some(icon) = icon {
@@ -478,12 +616,12 @@ impl App {
     }
 
     fn draw_bonus_box(&mut self, f: &mut Frame, area: Rect) {
-        if self.split.side {
+        if self.split.side == super::word::TableKind::Splits {
             return self.draw_word_splits(f, area);
         }
         self.scrolls.add(area, Pane::BonusBox);
         let selected = self.selected_id();
-        let block = Block::bordered().title(self.side_title(area));
+        let block = pane().title(self.side_title(area));
         let inner = block.inner(area);
         let current = self.partners.as_ref().filter(|p| Some(p.unit) == selected);
         let Some(d) = current.and_then(|p| p.data.as_ref()) else {
@@ -495,18 +633,9 @@ impl App {
             f.render_widget(Paragraph::new(msg).style(dim()).block(block), area);
             return;
         };
-        f.render_widget(block.title_bottom(d.counts()), area);
+        f.render_widget(block, area);
         let offset = self.bonus_box_offset.min(d.order.len().saturating_sub(WordTable::page(inner)));
-        let table = WordTable {
-            ids: &d.order,
-            offset,
-            selected: None,
-            partners: Some(d),
-            budget: self.show_budget,
-            need: self.rack(),
-            built_fits: None,
-            level: None,
-        };
+        let table = WordTable { offset, partners: Some(d), need: self.rack(), ..WordTable::new(&d.order) };
         let shown = table.render(&self.db, f, inner);
         // A partner opens its own modal.
         let words: Vec<(UnitId, Rect)> =
