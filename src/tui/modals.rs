@@ -228,6 +228,10 @@ impl App {
         let value_at = if rolled { cells(label.len()) + 7 } else { VALUE_AT };
         let mut spans = if rolled {
             let tick = Span::styled(format!(" [{}] ", tick(set)), if set { changed() } else { Style::new() });
+            if set {
+                self.hits
+                    .add(Rect::new(area.x + 1, area.y, 3, 1).intersection(area), Action::SearchPick(row, 0));
+            }
             vec![tick, Span::raw(format!("{label}  "))]
         } else {
             vec![Span::raw(format!(" {label:<30}  "))]

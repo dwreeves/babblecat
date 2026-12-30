@@ -2129,6 +2129,12 @@ fn searching_for_levels() {
     app.form.cursor = search::SEARCH_ROWS - 1;
     press(&mut app, KeyCode::Char('d'));
     assert!(app.search_text().contains("level_curse = 'D'"));
+    // The word list's line says how much is asked of the level; a click on the tick is any letter again.
+    assert_eq!(app.search.summary(), "1 level mod");
+    let (column, row) = find(&mut app, "X% of drawn tiles become  <");
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column - 3, row);
+    assert_eq!(app.search.level.curse, None);
+    press(&mut app, KeyCode::Char('d'));
     let shown = screen(&mut app);
     assert!(
         shown.contains("Rack debuffs") && shown.contains("[\u{2713}] X% of drawn tiles become  <  D"),

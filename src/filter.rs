@@ -336,6 +336,14 @@ pub(crate) struct LevelSearch {
     pub(crate) curse: Option<u8>,
 }
 
+impl LevelSearch {
+    /// How many things it asks of a level.
+    pub(crate) fn asked(&self) -> usize {
+        let letters = usize::from(self.starts.is_some()) + usize::from(self.curse.is_some());
+        self.tiers.len() + self.factions.len() + self.mods.len() + letters
+    }
+}
+
 /// The advanced search: everything a level rule can ask for, and more.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Search {
@@ -467,6 +475,10 @@ impl Search {
             parts.push(format!("harvests {}", names.join(" and ")));
         }
         parts.extend(self.stats.iter().cloned());
+        let level = self.level.asked();
+        if level > 0 {
+            parts.push(format!("{level} level mod{}", if level == 1 { "" } else { "s" }));
+        }
         if parts.is_empty() { "none".into() } else { parts.join(", ") }
     }
 }

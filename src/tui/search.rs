@@ -292,6 +292,8 @@ impl Value {
             Value::Edge(_) => Value::Edge(*Edge::ALL.get(n)?),
             Value::Double(_) => Value::Double(*Double::ALL.get(n)?),
             Value::Tri(_) => Value::Tri(*Tri::ALL.get(n)?),
+            // Its tick box: a click on it is any letter again.
+            Value::Letter(_) => Value::Letter(None),
             _ => return None,
         })
     }
