@@ -9,7 +9,7 @@ use super::table::WordTable;
 use super::theme::{self, dim, typing};
 use super::tiles::{DOWN_MOST, TILE_ROWS, Tiles, width_of};
 use super::{Action, App, Pane, Popup, Typed, brief};
-use crate::data::{LOADOUT_MAX, TALENTS, Talents, UnitId};
+use crate::data::{COMMUNAL, COMMUNAL_MAX, Communal, LOADOUT_MAX, TALENTS, Talents, UnitId};
 use crate::filter::Filter;
 use crate::store::search_sql;
 use crate::term::{KeyCode, KeyEvent, KeyModifiers};
@@ -32,6 +32,18 @@ pub(super) enum Tab {
     #[default]
     Loadout,
     Talents,
+    Communal,
+}
+
+impl Tab {
+    const ALL: [Tab; 3] = [Tab::Loadout, Tab::Talents, Tab::Communal];
+
+    /// The tab after this one, or before it, round and round.
+    fn stepped(self, back: bool) -> Tab {
+        let at = Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0);
+        let to = if back { at + Tab::ALL.len() - 1 } else { at + 1 };
+        Tab::ALL.get(to % Tab::ALL.len()).copied().unwrap_or_default()
+    }
 }
 
 /// The width of a talent in its row.
@@ -174,6 +186,50 @@ impl App {
         self.buttons(f, button_row(inner), &buttons);
     }
 
+    /// The communal talents' tab: up and down the talents, each picked or not.
+    fn key_communal(&mut self, key: KeyEvent) {
+        let at = self.communal_cursor.min(COMMUNAL.len() - 1);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Up => self.communal_cursor = at.saturating_sub(1),
+            KeyCode::Down => self.communal_cursor = (at + 1).min(COMMUNAL.len() - 1),
+            KeyCode::Enter | KeyCode::Char(' ') => self.perform(Action::Communal(at)),
+            KeyCode::Char('x') if ctrl => self.perform(Action::CommunalClear),
+            KeyCode::Char('r') if ctrl => self.perform(Action::CommunalReset),
+            _ => {}
+        }
+    }
+
+    fn draw_communal(&mut self, f: &mut Frame, inner: Rect) {
+        let cursor = self.communal_cursor.min(COMMUNAL.len() - 1);
+        for (((_, talent), picked), n) in COMMUNAL.iter().zip(self.communal.picks).zip(0u16..) {
+            let line = Rect::new(inner.x + 2, inner.y + 1 + n, inner.width.saturating_sub(4), 1);
+            let line = line.intersection(inner);
+            let style = if picked { Style::new() } else { dim() };
+            let name = Rect { width: line.width.min(TALENT - 2), ..line };
+            let box_of = format!("[{}] {}", if picked { "x" } else { " " }, talent.name);
+            let on = usize::from(n) == cursor;
+            f.render_widget(Paragraph::new(box_of).style(style.patch(theme::cursor(on))), name);
+            let effect = Rect { x: line.x + TALENT, width: line.width.saturating_sub(TALENT), ..line };
+            f.render_widget(Paragraph::new(talent.effect).style(style), effect.intersection(line));
+            self.hits.add(line, Action::Communal(usize::from(n)));
+        }
+        let count = format!("{}/{COMMUNAL_MAX}", self.communal.count());
+        let under =
+            Rect::new(inner.x + 2, inner.y + 2 + cells(COMMUNAL.len()), inner.width.saturating_sub(4), 1);
+        f.render_widget(Paragraph::new(count).style(dim()), under.intersection(inner));
+        let picked = self.communal.picks.get(cursor).copied().unwrap_or(false);
+        let mut buttons = vec![
+            Button::new(if picked { "Drop" } else { "Pick" }, "Enter", Action::Communal(cursor)),
+            Button::new("Clear all", "^X", Action::CommunalClear),
+        ];
+        if self.db.save.communal != Communal::default() {
+            buttons.push(Button::new("Reset", "^R", Action::CommunalReset));
+        }
+        buttons.push(CLOSE);
+        self.buttons(f, button_row(inner), &buttons);
+    }
+
     /// Moves the cursor of the list of buildings.
     pub(super) fn move_pick(&mut self, delta: isize) {
         self.picks.selected = stepped(self.picks.selected, delta, self.picks.ids.len());
@@ -183,14 +239,12 @@ impl App {
         let key = crate::term::word_arrow(key);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, self.loadout_tab) {
-            (KeyCode::Tab | KeyCode::BackTab, Tab::Loadout) => {
-                return self.perform(Action::LoadoutTab(Tab::Talents));
-            }
-            (KeyCode::Tab | KeyCode::BackTab, Tab::Talents) => {
-                return self.perform(Action::LoadoutTab(Tab::Loadout));
+            (KeyCode::Tab | KeyCode::BackTab, tab) => {
+                return self.perform(Action::LoadoutTab(tab.stepped(key.code == KeyCode::BackTab)));
             }
             (KeyCode::Char('y'), _) if ctrl => return self.perform(Action::LoadoutTab(Tab::Talents)),
             (_, Tab::Talents) => return self.key_talents(key),
+            (_, Tab::Communal) => return self.key_communal(key),
             (KeyCode::Char('b'), _) if ctrl => return self.perform(Action::SwapView),
             _ => {}
         }
@@ -263,11 +317,14 @@ impl App {
         };
         let inner = self.modal(f, format!(" Loadout ({count}/{LOADOUT_MAX}) "), tiles + LIST + 3, h);
         let tab = self.loadout_tab;
-        let tabs = [("Loadout", Tab::Loadout), ("Talents", Tab::Talents)];
+        let tabs =
+            [("Loadout", Tab::Loadout), ("Talents", Tab::Talents), ("Communal Talents", Tab::Communal)];
         self.tabs(f, inner, &tabs.map(|(name, of)| (name, of == tab, Action::LoadoutTab(of))));
         let inner = Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner };
-        if tab == Tab::Talents {
-            return self.draw_talents(f, inner);
+        match tab {
+            Tab::Loadout => {}
+            Tab::Talents => return self.draw_talents(f, inner),
+            Tab::Communal => return self.draw_communal(f, inner),
         }
         self.scrolls.add(inner, Pane::WordsModal);
 

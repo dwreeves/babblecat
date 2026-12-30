@@ -182,6 +182,7 @@ fn add_site_tables(conn: &Connection, db: &Db, assets: &[(&str, Vec<u8>)]) -> Re
     meta.execute(params!["blacklisted", db.blacklisted.to_string()])?;
     meta.execute(params!["loadout", db.save.loadout.join(",")])?;
     meta.execute(params!["talents", db.save.talents.listed()])?;
+    meta.execute(params!["communal", db.save.communal.listed()])?;
     let mut blobs = conn.prepare("INSERT INTO assets VALUES (?, ?)")?;
     for (name, data) in assets {
         blobs.execute(params![name, data])?;
@@ -238,7 +239,8 @@ pub(super) fn create_tables(conn: &Connection, stat_columns: &[String]) -> Resul
              first_edge TINYINT, last_edge TINYINT, {},
              damage DOUBLE, \"range\" DOUBLE, attack_interval DOUBLE, health DOUBLE, armor DOUBLE,
              harvest_amount DOUBLE, harvest_interval DOUBLE, harvest_range DOUBLE, resources VARCHAR,
-             level_tier VARCHAR, level_faction VARCHAR, level_starts VARCHAR, level_mods VARCHAR
+             level_tier VARCHAR, level_faction VARCHAR, level_starts VARCHAR, level_curse VARCHAR,
+             level_mods VARCHAR
              {stats});
          CREATE TABLE effects (id UINTEGER, seq UINTEGER, stat VARCHAR, value DOUBLE);",
         letters.join(", "),
@@ -491,16 +493,18 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
     // The level the word makes, if it makes one: its modifiers by name, each between spaces.
     if db.level_problem(&u.word).is_none() {
         let level = Level::of(&u.word);
-        let starts = level.starters.first_letter().map(|letter| char::from(letter).to_string());
+        let letter =
+            |letter: Option<u8>| letter.map_or(Value::Null, |l| Value::Text(char::from(l).to_string()));
         let mods: String = level.mods.iter().map(|id| format!(" {}", id.key())).collect();
         row.extend([
             Value::Text(level.difficulty.name().to_string()),
             Value::Text(level.faction.name().to_string()),
-            starts.map_or(Value::Null, Value::Text),
+            letter(level.starters.first_letter()),
+            letter(level.curse),
             Value::Text(format!("{mods} ")),
         ]);
     } else {
-        row.extend([Value::Null, Value::Null, Value::Null, Value::Null]);
+        row.extend([Value::Null, Value::Null, Value::Null, Value::Null, Value::Null]);
     }
     for col in stat_columns {
         let v = match (&u.body, col.as_str()) {

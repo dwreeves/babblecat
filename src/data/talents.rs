@@ -31,6 +31,58 @@ pub(crate) const TALENTS: [&[Talent]; 8] = [
     &[talent("MERCILESS", "+25% damage on all towers"), talent("VISIONARY", "+2.5 range on all buildings")],
 ];
 
+/// The communal talents, in the game's order, each under the name the save
+/// has for it. What one adds goes by its level, which only the game's server
+/// knows: every level is told.
+pub(crate) const COMMUNAL: [(&str, Talent); 7] = [
+    ("build_limit", talent("EXPANSIVE", "+5/8/12/16/20 building limit")),
+    ("node_bounty", talent("BOUNTIFUL", "resource nodes hold +10/15/20/25/30% resources")),
+    ("hint_discount", talent("STUDIOUS", "hints cost 20/30/40/50/60% less")),
+    ("minor_quests", talent("DILIGENT", "+25/50/75/100/125% stats from minor quests")),
+    ("thorns", talent("PRICKLY", "+50/100/150/200/250% thorns damage")),
+    ("burn_aura", talent("SCORCHING", "+15/20/25/30/35% burn aura damage")),
+    ("poison", talent("VENOMOUS", "+10/13/16/20/25% poison damage")),
+];
+
+/// The most communal talents the game lets be picked at once.
+pub(crate) const COMMUNAL_MAX: usize = 5;
+
+/// The communal talents picked. They are only shown: nothing counts them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Communal {
+    pub(crate) picks: [bool; COMMUNAL.len()],
+}
+
+impl Communal {
+    /// The picks as the save lists them, by name; no more than the game allows.
+    pub(crate) fn parse(text: &str) -> Communal {
+        let mut communal = Communal::default();
+        for at in text.split(',').filter_map(|id| COMMUNAL.iter().position(|(known, _)| *known == id.trim()))
+        {
+            communal.toggle(at);
+        }
+        communal
+    }
+
+    /// The picks as `parse` reads them.
+    pub(crate) fn listed(&self) -> String {
+        let picked = COMMUNAL.iter().zip(self.picks).filter(|(_, picked)| *picked);
+        picked.map(|((id, _), _)| *id).collect::<Vec<_>>().join(",")
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.picks.iter().filter(|picked| **picked).count()
+    }
+
+    /// Picks that talent, where there is room for one more, or drops it.
+    pub(crate) fn toggle(&mut self, at: usize) {
+        let room = self.count() < COMMUNAL_MAX;
+        if let Some(picked) = self.picks.get_mut(at) {
+            *picked = !*picked && room;
+        }
+    }
+}
+
 /// The specials that are auras, as the game lists them.
 const AURAS: [&str; 7] = [
     "heal_aura",
@@ -146,5 +198,17 @@ mod tests {
         assert_eq!(Talents::parse("", 8), Talents::default());
         assert_eq!(Talents::parse(&few.listed(), usize::MAX), few);
         assert_eq!(Talents::default().boost(), Boost::default());
+    }
+
+    #[test]
+    fn communal_picks_as_the_save_lists_them() {
+        let communal = Communal::parse("build_limit,minor_quests,burn_aura,hint_discount");
+        assert_eq!(communal.picks, [true, false, true, true, false, true, false]);
+        assert_eq!(communal.listed(), "build_limit,hint_discount,minor_quests,burn_aura");
+        assert_eq!(Communal::parse(&communal.listed()), communal);
+        // A name the game doesn't have counts for nothing, and five is the most.
+        assert_eq!(Communal::parse("nothing,,poison").listed(), "poison");
+        let all = COMMUNAL.map(|(id, _)| id).join(",");
+        assert_eq!(Communal::parse(&all).count(), COMMUNAL_MAX);
     }
 }

@@ -11,7 +11,7 @@ mod mods;
 mod random;
 
 pub(crate) use mastery::{Goal, GoalKind, MASTERED, Mastery};
-pub(crate) use mods::{Faction, Mod, Tier};
+pub(crate) use mods::{Faction, Group, Mod, Tier};
 
 use crate::data::capitalized;
 use crate::filter::{Double, Edge, Rules, Unique};
@@ -47,6 +47,8 @@ pub(crate) struct Level {
     pub(crate) ones: Ones,
     /// The modifiers it rolled.
     pub(crate) mods: Vec<Mod>,
+    /// The letter some drawn tiles become, in uppercase.
+    pub(crate) curse: Option<u8>,
 }
 
 /// The base stats a level cuts to 1: a word keeps only what it has over the standard building.
@@ -270,7 +272,8 @@ impl Level {
                 } else {
                     b"JKQXZ"
                 };
-                let letter = rng.choose(letters).map_or('?', char::from);
+                self.curse = rng.choose(letters);
+                let letter = self.curse.map_or('?', char::from);
                 format!("{} of drawn tiles become '{letter}'", pct(chance))
             }
             Mod::MinWordLen => {
@@ -323,6 +326,7 @@ impl Level {
             starters: Starters::default(),
             ones: Ones::default(),
             mods: Vec::new(),
+            curse: None,
             word,
         };
         let mut random = rng(seed, 0x02C7_B93A);
@@ -370,6 +374,11 @@ impl Level {
                 level.apply(m.id, intensity, tier, &mut random);
                 picks.take(m);
             }
+        }
+        // Not a modifier it rolls: the hardest tier always has it, and the game lists it last.
+        if tier >= Tier::Void {
+            level.mods.push(Mod::Deterministic);
+            level.describe(Mod::Deterministic.fixed_text().unwrap_or_default());
         }
         level
     }

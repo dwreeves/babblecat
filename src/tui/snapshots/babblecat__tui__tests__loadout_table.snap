@@ -6,7 +6,7 @@ expression: screen(&mut app)
    Rack
 
 ┌ Off by ─┐┌ Patter┌ Loadout (1/5) ───────────────────────────────────────────────────────────────────────────────────────────────┐──────────────────┐
-│         ││       │ Loadout   Talents                                                                                            │                  │
+│         ││       │ Loadout   Talents   Communal Talents                                                                         │                  │
 └─────────┘└───────│┌ Find ──────────────────────────┐ Unlocked: 1                                                                │──────────────────┘
  Level: none       ││SOUP                            │ Search: none                                                               │
  Kind: all   Sort: │└────────────────────────────────┘                                                                            │

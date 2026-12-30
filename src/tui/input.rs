@@ -5,7 +5,7 @@ use super::layout::{cells, paged, stepped};
 use super::search::{self, FIELDS, Field, SEARCH_ROWS};
 use super::word::TableKind;
 use super::{Action, App, Ask, Focus, OPTIONS, Pane, Popup, SORTS, Step, loadout};
-use crate::data::{LOADOUT_MAX, Talents};
+use crate::data::{Communal, LOADOUT_MAX, Talents};
 use crate::filter::Search;
 use crate::split::{SplitSearch, SplitSort};
 use crate::term::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -208,6 +208,12 @@ impl App {
             Action::ToggleTalents => self.talents_on = !self.talents_on,
             Action::TalentsClear => self.talents = Talents::default(),
             Action::TalentsReset => self.talents = self.db.save.talents,
+            Action::Communal(at) => {
+                self.communal.toggle(at);
+                self.communal_cursor = at;
+            }
+            Action::CommunalClear => self.communal = Communal::default(),
+            Action::CommunalReset => self.communal = self.db.save.communal,
             Action::SearchPick(row, option) => self.pick(row, option),
             Action::CopySearch => {
                 let sql = self.search_text();
@@ -496,6 +502,15 @@ impl App {
             return self.perform(Action::SearchTab(other));
         }
         self.keep_search_cursor();
+        // The Level tab is one list, its fields among its tick boxes.
+        if self.form.tab == search::Tab::Level && matches!(code, KeyCode::Up | KeyCode::Down) {
+            let stops: Vec<usize> =
+                search::level_rows().into_iter().filter_map(search::Row::cursor).collect();
+            let at = stops.iter().position(|stop| *stop == self.form.cursor).unwrap_or(0);
+            let next = stepped(at, if code == KeyCode::Up { -1 } else { 1 }, stops.len());
+            self.form.cursor = stops.get(next).copied().unwrap_or(self.form.cursor);
+            return;
+        }
         let ((first, end), (cells, across)) = (self.search_rows(), self.search_grid());
         let total = SEARCH_ROWS + cells;
         let at = self.form.cursor;
@@ -523,6 +538,10 @@ impl App {
             }
             (KeyCode::Backspace | KeyCode::Delete, None) if FIELDS.get(at) == Some(&Field::LevelStarts) => {
                 self.search.level.starts = None;
+                self.refresh();
+            }
+            (KeyCode::Backspace | KeyCode::Delete, None) if FIELDS.get(at) == Some(&Field::LevelCurse) => {
+                self.search.level.curse = None;
                 self.refresh();
             }
             (KeyCode::Char(c), None) if !ctrl => self.type_search(c),

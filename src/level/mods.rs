@@ -191,19 +191,122 @@ pub(crate) enum Mod {
     StartersMaxLen6,
     StartersUniqueLetters,
     StartersFirstLetter,
+    /// Not one the game rolls: every level of the hardest tier has it.
+    Deterministic,
+}
+
+/// What a modifier is about: how a search for levels sorts them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Group {
+    Starters,
+    Words,
+    Mods,
+    Units,
+    Enemies,
+    Rack,
+    Other,
+}
+
+impl Group {
+    pub(crate) const ALL: [Group; 7] =
+        [Group::Starters, Group::Words, Group::Mods, Group::Units, Group::Enemies, Group::Rack, Group::Other];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Group::Starters => "Starting word restrictions",
+            Group::Words => "In-game word restrictions",
+            Group::Mods => "Mod restrictions",
+            Group::Units => "Unit debuffs",
+            Group::Enemies => "Enemy buffs",
+            Group::Rack => "Rack debuffs",
+            Group::Other => "Other",
+        }
+    }
 }
 
 impl Mod {
-    /// Every modifier a level can have: those of the starting buildings first.
+    /// Every modifier a level can have, a group at a time.
     pub(crate) fn all() -> Vec<Mod> {
         let mut all: Vec<Mod> = LOADOUT_MODS.iter().map(|spec| spec.id).collect();
-        all.push(Mod::StarterModCap);
+        all.extend([Mod::StarterModCap, Mod::Deterministic]);
         for spec in ALL_MODS {
             if !all.contains(&spec.id) {
                 all.push(spec.id);
             }
         }
+        // Stable: within a group they stay in the game's order.
+        all.sort_by_key(|id| id.group());
         all
+    }
+
+    pub(crate) fn group(self) -> Group {
+        match self {
+            Mod::LoadoutTwo
+            | Mod::LoadoutOne
+            | Mod::StartersSameEnds
+            | Mod::StartersStartVowel
+            | Mod::StartersDoubleLetter
+            | Mod::StartersMaxLen6
+            | Mod::StartersUniqueLetters
+            | Mod::StartersFirstLetter
+            | Mod::TowerStartersOnly
+            | Mod::HarvesterStartersOnly => Group::Starters,
+            Mod::MinWordLen
+            | Mod::MinScrabble
+            | Mod::ValuableLetter
+            | Mod::TwoValuableLetters
+            | Mod::DoubleLetter
+            | Mod::NoDoubleLetter
+            | Mod::StartVowel
+            | Mod::EndVowel
+            | Mod::StartConsonant
+            | Mod::EndConsonant
+            | Mod::RequiredLetter
+            | Mod::UniqueTowerLetter
+            | Mod::UniqueTowerLen => Group::Words,
+            Mod::OneModPerTower | Mod::ModdedTowerCap | Mod::StarterModCap | Mod::UniqueModLen => Group::Mods,
+            Mod::Dmg1Towers
+            | Mod::Range1Towers
+            | Mod::Hp1Buildings
+            | Mod::BuildingsExplode
+            | Mod::TowerLifespan
+            | Mod::SilenceTop
+            | Mod::DestroyWorst
+            | Mod::DestroyBest
+            | Mod::KillRecoil
+            | Mod::NoRoundHeal
+            | Mod::NonMetaWeak
+            | Mod::NoSemanticWeak
+            | Mod::BuildLimit15
+            | Mod::TowersLeqHarvesters => Group::Units,
+            Mod::MoreBasics
+            | Mod::MoreElites
+            | Mod::Faster
+            | Mod::TougherElites
+            | Mod::ArmorPerRound
+            | Mod::HealPerTick
+            | Mod::ExtraMiniboss
+            | Mod::TougherBosses
+            | Mod::TwoBosses
+            | Mod::ExtraBossRound
+            | Mod::ExtraMinibossRounds
+            | Mod::ImmunePoisonBurn
+            | Mod::ImmuneCc
+            | Mod::EnemiesExplode => Group::Enemies,
+            Mod::LetterCurse
+            | Mod::RackReroll
+            | Mod::ExpensiveRerolls
+            | Mod::SmallRack
+            | Mod::WeakRackUpgrades
+            | Mod::ValuableConsonantsOnly
+            | Mod::OneVowel
+            | Mod::RackScramble
+            | Mod::UniqueLetters
+            | Mod::LetterLimit
+            | Mod::NoUpgradeReroll
+            | Mod::OneWordInventory => Group::Rack,
+            _ => Group::Other,
+        }
     }
 
     /// Its name in the `level_mods` column: `starters_first_letter`, say.
@@ -218,23 +321,23 @@ impl Mod {
         key
     }
 
-    /// What it does, in the game's words, less whatever the roll decides.
+    /// What it does, in the game's words, with X or N for what the roll decides.
     pub(crate) fn label(self) -> String {
         let rolled = match self {
-            Mod::MoreBasics => "more basic spawns",
-            Mod::MoreElites => "more elite spawns",
-            Mod::Faster => "enemies faster",
-            Mod::LessResources => "fewer resources per node",
-            Mod::TougherElites => "tougher elites & minibosses",
-            Mod::TougherBosses => "tougher bosses",
-            Mod::ArmorPerRound => "more enemy armor, scaling per wave",
-            Mod::HealPerTick => "enemies heal, scaling per wave",
-            Mod::LetterCurse => "some drawn tiles become one letter",
-            Mod::MinWordLen => "only longer words allowed",
-            Mod::MinScrabble => "words must total more letter points",
-            Mod::ValuableLetter => "words need a valuable letter",
-            Mod::RequiredLetter => "every word you make must include one letter",
-            Mod::StartersFirstLetter => "your starting buildings must start with one letter",
+            Mod::MoreBasics => "+X% basic spawns",
+            Mod::MoreElites => "+X% elite spawns",
+            Mod::Faster => "enemies +X% faster",
+            Mod::LessResources => "-X% resources per node",
+            Mod::TougherElites => "+X% tougher elites & minibosses",
+            Mod::TougherBosses => "+X% tougher bosses",
+            Mod::ArmorPerRound => "+N enemy armor, scaling per wave",
+            Mod::HealPerTick => "enemies heal N/s, scaling per wave",
+            Mod::LetterCurse => "X% of drawn tiles become a letter",
+            Mod::MinWordLen => "only words N+ letters allowed",
+            Mod::MinScrabble => "words must total N+ letter points",
+            Mod::ValuableLetter => "words need a letter worth N+ points",
+            Mod::RequiredLetter => "every word you make must include a letter",
+            Mod::StartersFirstLetter => "your starting buildings must start with a letter",
             _ => "",
         };
         match self.fixed_text() {
@@ -298,6 +401,7 @@ impl Mod {
             Mod::WeakRackUpgrades => "rack upgrades give +1 slot instead of +2",
             Mod::ValuableConsonantsOnly => "you never receive L, N, S, T or R tiles",
             Mod::OneRelicOffer => "relic drafts offer only 1 choice",
+            Mod::Deterministic => "deterministic relics + starting letters",
             Mod::NoUpgradeReroll => "letter upgrades cannot be rerolled",
             Mod::SilenceTop => "each wave, last wave's top-damage tower can't attack",
             Mod::KillRecoil => "towers take 2 damage for each kill",

@@ -28,7 +28,7 @@ mod word;
 
 #[cfg(feature = "native")]
 use crate::data::GamePaths;
-use crate::data::{Boost, Db, Kind, LOADOUT_MAX, LetterCounts, Talents, Unit, UnitId};
+use crate::data::{Boost, Communal, Db, Kind, LOADOUT_MAX, LetterCounts, Talents, Unit, UnitId};
 use crate::filter::{self, Filter, Rules, Search, Sort, Unique};
 use crate::level::{Goal, Level, Mastery};
 use crate::semantic::Semantic;
@@ -132,6 +132,10 @@ enum Action {
     TalentsClear,
     /// The talents as the game has them.
     TalentsReset,
+    /// Pick that communal talent, or drop it.
+    Communal(usize),
+    CommunalClear,
+    CommunalReset,
     UsedRow(usize),
     UsedRemove,
     UsedClear,
@@ -436,6 +440,9 @@ struct App {
     /// Which tab of the loadout's modal is showing, and the row of talents the cursor is on.
     loadout_tab: loadout::Tab,
     talent_cursor: usize,
+    /// The communal talents picked, the game's to begin with: shown, and counted nowhere.
+    communal: Communal,
+    communal_cursor: usize,
     /// An option has changed since the options were last saved.
     options_changed: bool,
     hits: Regions<Action>,
@@ -500,6 +507,8 @@ impl App {
             talents_on: true,
             loadout_tab: loadout::Tab::default(),
             talent_cursor: 0,
+            communal: Communal::default(),
+            communal_cursor: 0,
             options_changed: false,
             hits: Regions::new(),
             scrolls: Regions::new(),
@@ -511,6 +520,7 @@ impl App {
             last.iter().filter_map(|word| app.db.get(word)).filter(|(_, u)| u.kind().is_building());
         app.built.loadout = buildings.map(|(id, _)| id).take(LOADOUT_MAX).collect();
         app.talents = app.db.save.talents;
+        app.communal = app.db.save.communal;
         // The loadout is standing before anything is built.
         app.bring();
         app.used_changed();

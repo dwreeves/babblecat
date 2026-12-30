@@ -2,7 +2,7 @@
 //! mastery, read from the game's save folder. It changes with every session,
 //! so it is read afresh on every start and never cached.
 
-use super::talents::Talents;
+use super::talents::{Communal, Talents};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -41,6 +41,8 @@ pub(crate) struct Save {
     pub(crate) loadout: Vec<String>,
     /// The talents picked, of the rows the player's rank has opened.
     pub(crate) talents: Talents,
+    /// The communal talents picked.
+    pub(crate) communal: Communal,
 }
 
 /// The words of a list, whichever of comma or line break separates them.
@@ -61,8 +63,9 @@ impl Save {
         marks: impl IntoIterator<Item = (String, Marks)>,
         loadout: Vec<String>,
         talents: Talents,
+        communal: Communal,
     ) -> Save {
-        let mut save = Save { loadout, talents, ..Save::default() };
+        let mut save = Save { loadout, talents, communal, ..Save::default() };
         for (word, m) in marks {
             if m.favorite {
                 save.favorites.insert(word.clone());
@@ -106,6 +109,7 @@ impl Save {
                 value("sns_talents_v3"),
                 value("sns_rank_v2").parse().unwrap_or(usize::MAX),
             ),
+            communal: Communal::parse(value("sns_communal_picks_v1")),
         }
     }
 

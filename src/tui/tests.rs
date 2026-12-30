@@ -2012,6 +2012,23 @@ fn talents() {
     press(&mut app, KeyCode::Enter);
     ctrl(&mut app, 'x');
     assert_eq!(app.talents, crate::data::Talents::default());
+    // Tab is the communal talents, picked and dropped and counted nowhere.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.loadout_tab, loadout::Tab::Communal);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    click(&mut app, "PRICKLY");
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("[x] BOUNTIFUL") && shown.contains("[x] PRICKLY") && shown.contains("2/5"),
+        "{shown}"
+    );
+    assert_eq!((app.communal.listed().as_str(), card(&app) == plain), ("node_bounty,thorns", true));
+    ctrl(&mut app, 'x');
+    assert_eq!(app.communal, crate::data::Communal::default());
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.loadout_tab, loadout::Tab::Talents);
+    press(&mut app, KeyCode::Tab);
     // Tab is the loadout again, where ^B swaps tiles for a table, and that is kept.
     press(&mut app, KeyCode::Tab);
     assert_eq!((app.loadout_tab, app.grid, app.take_options()), (loadout::Tab::Loadout, true, None));
@@ -2069,8 +2086,8 @@ fn searching_for_levels() {
     ctrl(&mut app, 'r');
     press(&mut app, KeyCode::Tab);
     let shown = screen(&mut app);
-    assert!(shown.contains("Difficulty") && shown.contains("Modifiers"), "{shown}");
-    assert!(shown.contains("your starting buildings must start with one letter"), "{shown}");
+    assert!(shown.contains("Difficulty") && shown.contains("Starting word restrictions"), "{shown}");
+    assert!(shown.contains("[ ] Your starting buildings must start with the letter  <  any"), "{shown}");
     // A difficulty by its first letter: only the words that make a level of it are left.
     let tier = Level::of("banana").difficulty;
     let row = search::SEARCH_ROWS - search::LEVEL_ROWS + usize::from(tier >= crate::level::Tier::VeryHard);
@@ -2084,9 +2101,17 @@ fn searching_for_levels() {
         assert!(asked.contains_key(&level_of(&app, word).unwrap().difficulty), "{word}");
     }
     ctrl(&mut app, 'x');
-    // Down from the last field is the modifiers: Space asks for one, again for none of it.
-    app.form.cursor = search::SEARCH_ROWS - 1;
+    // The letter the starting buildings must start with sits with their modifiers: down is the first.
+    let starts = search::FIELDS.iter().position(|f| *f == search::Field::LevelStarts).unwrap();
+    app.form.cursor = starts;
+    press(&mut app, KeyCode::Char('b'));
+    assert_eq!(app.search.level.starts, Some(b'b'));
+    assert!(app.search_text().contains("level_starts = 'B'"));
+    press(&mut app, KeyCode::Backspace);
+    assert_eq!(app.search, Search::default());
     press(&mut app, KeyCode::Down);
+    assert_eq!(app.form.cursor, search::SEARCH_ROWS);
+    // Space asks for a modifier, again for none of it.
     press(&mut app, KeyCode::Char(' '));
     let first = Mod::all()[0];
     assert_eq!(app.search.level.mods.get(&first), Some(&true));
@@ -2097,14 +2122,24 @@ fn searching_for_levels() {
     assert!(
         without > 0 && listed(&app).iter().all(|word| !level_of(&app, word).unwrap().mods.contains(&first))
     );
-    // The letter the starting buildings must start with.
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.form.cursor, starts);
+    // The letter drawn tiles become, among the rack's.
     ctrl(&mut app, 'x');
     app.form.cursor = search::SEARCH_ROWS - 1;
-    press(&mut app, KeyCode::Char('b'));
-    assert_eq!(app.search.level.starts, Some(b'b'));
-    assert!(app.search_text().contains("level_starts = 'B'"));
-    press(&mut app, KeyCode::Backspace);
-    assert_eq!(app.search, Search::default());
+    press(&mut app, KeyCode::Char('d'));
+    assert!(app.search_text().contains("level_curse = 'D'"));
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("Rack debuffs") && shown.contains("[\u{2713}] X% of drawn tiles become  <  D"),
+        "{shown}"
+    );
+    // Neither tab is taller than the other.
+    let height = |shown: &str| shown.lines().filter(|line| line.contains('\u{2502}')).count();
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(height(&screen(&mut app)), height(&shown));
+    press(&mut app, KeyCode::Tab);
+    ctrl(&mut app, 'x');
     // Tab is the word's side again.
     press(&mut app, KeyCode::Tab);
     assert_eq!((app.form.tab, app.form.cursor), (search::Tab::Unit, search::SPLIT_ROWS));

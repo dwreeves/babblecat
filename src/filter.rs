@@ -332,6 +332,8 @@ pub(crate) struct LevelSearch {
     pub(crate) mods: BTreeMap<Mod, bool>,
     /// The letter its starting buildings must start with, lowercase.
     pub(crate) starts: Option<u8>,
+    /// The letter some of its drawn tiles become, lowercase.
+    pub(crate) curse: Option<u8>,
 }
 
 /// The advanced search: everything a level rule can ask for, and more.

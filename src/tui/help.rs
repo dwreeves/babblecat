@@ -111,7 +111,7 @@ fn navigation() -> Vec<(Line<'static>, Option<Action>)> {
     lines.extend(
         [
             entry("^B", "grid or table, in loadout and used words"),
-            entry("Tab", "in loadout: loadout or talents; in search: unit or level"),
+            entry("Tab", "in loadout: its tabs; in search: unit or level"),
             entry("^Q", "quit"),
             Line::default(),
             heading("Moving"),
@@ -212,7 +212,7 @@ impl App {
                 self.hits.add(Rect::new(page.x, y, page.width, 1), action);
             }
         }
-        theme::scroll_marks(f, theme::around(page), self.help_offset > 0, self.help_offset < hidden);
+        theme::modal_marks(f, theme::around(inner), self.help_offset > 0, self.help_offset < hidden);
         self.buttons(f, button_row(inner), &[CLOSE]);
     }
 }

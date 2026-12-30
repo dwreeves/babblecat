@@ -5,7 +5,7 @@
 
 use super::{App, SearchForm, Step};
 use crate::filter::{Choice, Double, Edge, Resource, Status, Tick, Tri, WordKind};
-use crate::level::{Faction, Mod, Tier};
+use crate::level::{Faction, Group, Mod, Tier};
 use crate::store::search_sql;
 
 /// The tabs of the form: what a word must be, and what the level it makes must be.
@@ -52,6 +52,7 @@ pub(super) enum Field {
     LevelTierMore,
     LevelFaction,
     LevelStarts,
+    LevelCurse,
 }
 
 /// How many fields, the first ones, are about a split and shown only in rack mode.
@@ -59,7 +60,7 @@ pub(super) const SPLIT_ROWS: usize = 6;
 
 /// The fields in the order the form shows them: what a split is, what a word is, what the
 /// save says of it, how it is spelled, and last whether it is cursed.
-pub(super) const FIELDS: [Field; 29] = [
+pub(super) const FIELDS: [Field; 30] = [
     Field::Perfect,
     Field::MinWords,
     Field::MaxWords,
@@ -89,10 +90,54 @@ pub(super) const FIELDS: [Field; 29] = [
     Field::LevelTierMore,
     Field::LevelFaction,
     Field::LevelStarts,
+    Field::LevelCurse,
 ];
 
 /// How many fields, the last ones, are the Level tab's.
-pub(super) const LEVEL_ROWS: usize = 4;
+pub(super) const LEVEL_ROWS: usize = 5;
+
+/// A line of the Level tab.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Row {
+    Blank,
+    Heading(&'static str),
+    /// The field of that number.
+    Field(usize),
+    /// The tick box of that modifier, as `Mod::all` numbers them.
+    Mod(usize),
+}
+
+impl Row {
+    /// Where the form's cursor is when it is on this line; `None` for a line it skips.
+    pub(super) fn cursor(self) -> Option<usize> {
+        match self {
+            Row::Field(row) => Some(row),
+            Row::Mod(n) => Some(SEARCH_ROWS + n),
+            Row::Blank | Row::Heading(_) => None,
+        }
+    }
+}
+
+/// The Level tab, top to bottom: what kind of level, then the modifiers a
+/// group at a time, each letter a modifier rolls with its group.
+pub(super) fn level_rows() -> Vec<Row> {
+    let field = |field: Field| FIELDS.iter().position(|f| *f == field).map(Row::Field);
+    let mut rows: Vec<Row> =
+        [Field::LevelTier, Field::LevelTierMore, Field::LevelFaction].into_iter().filter_map(field).collect();
+    let all = Mod::all();
+    for group in Group::ALL {
+        rows.extend([Row::Blank, Row::Heading(group.label())]);
+        match group {
+            Group::Starters => rows.extend(field(Field::LevelStarts)),
+            Group::Rack => rows.extend(field(Field::LevelCurse)),
+            _ => {}
+        }
+        rows.extend(
+            (0..all.len()).filter(|&n| all.get(n).is_some_and(|id| id.group() == group)).map(Row::Mod),
+        );
+    }
+    rows
+}
 
 pub(super) const SEARCH_ROWS: usize = FIELDS.len();
 
@@ -129,7 +174,8 @@ impl Field {
             Field::Cursed => "Cursed",
             Field::LevelTier => "Difficulty",
             Field::LevelFaction => "Faction",
-            Field::LevelStarts => "Starting buildings start with",
+            Field::LevelStarts => "Your starting buildings must start with the letter",
+            Field::LevelCurse => "X% of drawn tiles become",
         }
     }
 
@@ -353,6 +399,7 @@ impl App {
             Field::MaxVowels => Value::Most(s.max_vowels),
             Field::Cursed => Value::Tri(s.cursed),
             Field::LevelStarts => Value::Letter(s.level.starts),
+            Field::LevelCurse => Value::Letter(s.level.curse),
             Field::Kind
             | Field::Harvests
             | Field::Status
@@ -390,6 +437,7 @@ impl App {
             (Field::MaxVowels, Value::Most(n)) => s.max_vowels = n,
             (Field::Cursed, Value::Tri(tri)) => s.cursed = tri,
             (Field::LevelStarts, Value::Letter(letter)) => s.level.starts = letter,
+            (Field::LevelCurse, Value::Letter(letter)) => s.level.curse = letter,
             // A value of another kind than the field holds: nothing to give it.
             _ => {}
         }

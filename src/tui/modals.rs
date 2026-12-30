@@ -8,7 +8,7 @@ use super::table::WordTable;
 use super::theme::{self, ORANGE, changed, dim, pane, styled, typing};
 use super::tiles::{DOWN_MOST, Fit, TILE_ROWS, Tiles, width_of};
 use super::{Action, App, Ask, Detail, OPTIONS, Pane, Popup, SORTS, Step, Typed};
-use crate::data::{Unit, stat_name};
+use crate::data::{Unit, capitalized, stat_name};
 use crate::filter::{Rules, Tri};
 use crate::level::Level;
 use crate::level::Mod;
@@ -108,7 +108,7 @@ impl App {
                 }
             }
         }
-        theme::scroll_marks(f, theme::around(page), skip > 0, skip < hidden);
+        theme::modal_marks(f, theme::around(inner), skip > 0, skip < hidden);
     }
 
     pub(super) fn draw_search(&mut self, f: &mut Frame) {
@@ -118,23 +118,34 @@ impl App {
         let stat_rows = cells(grid.div_ceil(across));
         // The rules of the level loaded are a word's business, not a level's.
         let level = self.level.as_ref().filter(|l| l.rules != Rules::default()).map(|l| l.rules.summary());
+        let rules = if level.is_some() { 2 } else { 0 };
         let level = level.filter(|_| tab == search::Tab::Unit);
         let top = if level.is_some() { 2 } else { 0 };
         let fields = cells(end - first);
         // The page: the fields, the stats and the search as text. The buttons stay put below it.
         let (stats_at, sql_at) = (top + fields + 2, top + fields + stat_rows + 3);
+        // The Level tab is one list, and its page as long as that.
+        let list = if tab == search::Tab::Level { search::level_rows() } else { Vec::new() };
+        let sql_at = if list.is_empty() { sql_at } else { cells(list.len()) + 1 };
         let rows = sql_at + 3;
-        let inner = self.modal(f, " Advanced search ".into(), 88, rows + 4);
+        // The modal is as tall as a word's side needs, whichever tab shows: the other scrolls.
+        let words = cells(SEARCH_ROWS - search::LEVEL_ROWS - self.first_search_row());
+        let stats = cells(self.store.search_stats.len().div_ceil(STAT_COLUMNS));
+        let inner = self.modal(f, " Advanced search ".into(), 88, words + stats + rules + 10);
         let tabs = [("Unit", search::Tab::Unit), ("Level", search::Tab::Level)];
         self.tabs(f, inner, &tabs.map(|(name, of)| (name, of == tab, Action::SearchTab(of))));
+        // The marks of more above and below go on the modal's own edge, over the tabs.
+        let frame = theme::around(inner);
         let inner = Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner };
         let area = Rect { height: inner.height.saturating_sub(1), ..inner };
         // The page follows the cursor when it moves, and the wheel otherwise.
         let at = self.form.cursor;
         if self.form.shown != Some(at) {
-            let row = match at.checked_sub(SEARCH_ROWS) {
-                Some(stat) => stats_at + cells(stat / across),
-                None => top + cells(at.saturating_sub(first)),
+            let listed = list.iter().position(|row| row.cursor() == Some(at));
+            let row = match (listed, at.checked_sub(SEARCH_ROWS)) {
+                (Some(row), _) => cells(row),
+                (None, Some(stat)) => stats_at + cells(stat / across),
+                (None, None) => top + cells(at.saturating_sub(first)),
             };
             self.form.offset = scrolled(self.form.offset, usize::from(row), usize::from(area.height));
             self.form.shown = Some(at);
@@ -148,19 +159,31 @@ impl App {
             let line = Line::from(vec![Span::styled(" Level: ", dim()), Span::styled(rules, changed())]);
             f.render_widget(Paragraph::new(line), at);
         }
-        for ((row, &field), y) in FIELDS.iter().enumerate().take(end).skip(first).zip(top..) {
-            if let Some(at) = page.row(y) {
-                self.draw_search_field(f, at, row, field);
+        for (row, y) in list.iter().zip(0..) {
+            let Some(at) = page.row(y) else { continue };
+            match *row {
+                search::Row::Blank => {}
+                search::Row::Heading(name) => {
+                    f.render_widget(Paragraph::new(format!(" {name}")).style(dim()), at);
+                }
+                search::Row::Field(row) => {
+                    if let Some(&field) = FIELDS.get(row) {
+                        self.draw_search_field(f, at, row, field);
+                    }
+                }
+                search::Row::Mod(n) => self.draw_level_mod(f, at, n),
             }
         }
-        if let Some(at) = page.row(stats_at - 1) {
-            let of = if tab == search::Tab::Unit { " Improves" } else { " Modifiers" };
-            f.render_widget(Paragraph::new(of).style(dim()), at);
-        }
-        if tab == search::Tab::Unit {
+        if list.is_empty() {
+            for ((row, &field), y) in FIELDS.iter().enumerate().take(end).skip(first).zip(top..) {
+                if let Some(at) = page.row(y) {
+                    self.draw_search_field(f, at, row, field);
+                }
+            }
+            if let Some(at) = page.row(stats_at - 1) {
+                f.render_widget(Paragraph::new(" Improves").style(dim()), at);
+            }
             self.draw_stat_grid(f, page, stats_at);
-        } else {
-            self.draw_mod_grid(f, page, stats_at);
         }
         let width = usize::from(inner.width.saturating_sub(2));
         let sql = wrap_around(vec![Line::from(self.search_text())], width, 0, width);
@@ -173,7 +196,7 @@ impl App {
             }
         }
         let (above, below) = (self.form.offset > 0, self.form.offset < usize::from(hidden));
-        theme::modal_marks(f, theme::around(inner), above, below);
+        theme::modal_marks(f, frame, above, below);
         let copy = if self.copied.is_some() { "Copied" } else { "Copy" };
         self.buttons(
             f,
@@ -194,15 +217,24 @@ impl App {
         let FieldView { label, value, changed: set } = self.search_field(field);
         self.hits.add(area, Action::SearchRow(row));
         let choices = self.search_choices(field);
-        let mut spans = vec![Span::raw(format!(" {label:<30}  "))];
+        // A letter a modifier rolls reads as the modifier does, ticked once a letter is asked for.
+        // Its letter comes straight after the game's words for it.
+        let rolled = matches!(field, Field::LevelStarts | Field::LevelCurse);
+        let value_at = if rolled { cells(label.len()) + 7 } else { VALUE_AT };
+        let mut spans = if rolled {
+            let tick = Span::styled(format!(" [{}] ", tick(set)), if set { changed() } else { Style::new() });
+            vec![tick, Span::raw(format!("{label}  "))]
+        } else {
+            vec![Span::raw(format!(" {label:<30}  "))]
+        };
         if choices.is_empty() {
             spans.push(Span::raw("<  "));
             spans.push(Span::styled(format!("{value:<12}"), if set { changed() } else { Style::new() }));
             spans.push(Span::raw("  >"));
             self.hits
-                .add(Rect::new(area.x + VALUE_AT - 1, area.y, 4, 1), Action::SearchAdjust(row, Step::Back));
+                .add(Rect::new(area.x + value_at - 1, area.y, 4, 1), Action::SearchAdjust(row, Step::Back));
             self.hits.add(
-                Rect::new(area.x + VALUE_AT + 17, area.y, 4, 1),
+                Rect::new(area.x + value_at + 17, area.y, 4, 1),
                 Action::SearchAdjust(row, Step::Forward),
             );
         }
@@ -255,19 +287,17 @@ impl App {
         }
     }
 
-    /// The tick boxes of the modifiers a level can be asked to have, or not to, a line each.
-    fn draw_mod_grid(&mut self, f: &mut Frame, page: Window, top: u16) {
-        for (i, id) in Mod::all().into_iter().enumerate() {
-            let Some(row) = page.row(top + cells(i)) else { continue };
-            let (shown, style) = match self.search.level.mods.get(&id) {
-                Some(true) => ("\u{2713}", changed()),
-                Some(false) => ("\u{2717}", theme::error().add_modifier(Modifier::BOLD)),
-                None => (" ", Style::new()),
-            };
-            let style = style.patch(theme::cursor(SEARCH_ROWS + i == self.form.cursor));
-            f.render_widget(Paragraph::new(format!(" [{shown}] {}", id.label())).style(style), row);
-            self.hits.add(row, Action::StatToggle(i));
-        }
+    /// The tick box of a modifier a level can be asked to have, or not to.
+    fn draw_level_mod(&mut self, f: &mut Frame, row: Rect, n: usize) {
+        let Some(&id) = Mod::all().get(n) else { return };
+        let (shown, style) = match self.search.level.mods.get(&id) {
+            Some(true) => ("\u{2713}", changed()),
+            Some(false) => ("\u{2717}", theme::error().add_modifier(Modifier::BOLD)),
+            None => (" ", Style::new()),
+        };
+        let style = style.patch(theme::cursor(SEARCH_ROWS + n == self.form.cursor));
+        f.render_widget(Paragraph::new(format!(" [{shown}] {}", capitalized(&id.label()))).style(style), row);
+        self.hits.add(row, Action::StatToggle(n));
     }
 
     pub(super) fn draw_options(&mut self, f: &mut Frame) {

@@ -61,7 +61,7 @@ pub(crate) const SPELLING_COLUMNS: &str = "word, kind ('tower', 'harvester', 'mo
      doubled (letters used 2+ times), max_repeat, adjacent_double, cursed, palindrome, \
      favorite, unlocked, known, mastery (from your save), l_a .. l_z (count of each letter), \
      p_1 p_2 p_3 p_4 p_5 p_8 p_10 (letters worth exactly that), p_ge2 .. p_ge10 (letters worth at least that), \
-     level_tier, level_faction, level_starts, level_mods (of the level a building's word makes)";
+     level_tier, level_faction, level_starts, level_curse, level_mods (of the level a building's word makes)";
 
 /// The point values a letter can have.
 const LETTER_VALUES: [u32; 7] = [1, 2, 3, 4, 5, 8, 10];
@@ -342,8 +342,10 @@ impl Conditions {
                 }
             }
         }
-        if let Some(letter) = l.starts {
-            self.push(format!("level_starts = '{}'", char::from(letter.to_ascii_uppercase())));
+        for (column, letter) in [("level_starts", l.starts), ("level_curse", l.curse)] {
+            if let Some(letter) = letter {
+                self.push(format!("{column} = '{}'", char::from(letter.to_ascii_uppercase())));
+            }
         }
         for (id, must) in &l.mods {
             let has = format!("contains(level_mods, ' {} ')", id.key());
