@@ -18,6 +18,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
+use std::collections::HashSet;
 
 /// The width of the list of buildings where there is room for it, and the least it is left.
 const LIST: u16 = 67;
@@ -54,7 +55,7 @@ const TALENT: u16 = 17;
 pub(super) struct Picks {
     /// What they were found for: the text typed, the search, the order.
     found_for: Option<String>,
-    ids: Vec<UnitId>,
+    pub(super) ids: Vec<UnitId>,
     total: usize,
     selected: usize,
     offset: usize,
@@ -62,30 +63,29 @@ pub(super) struct Picks {
 }
 
 impl App {
-    /// The buildings the player may bring: the unlocked ones, or all of them
-    /// where there is no save to say; then whatever is typed and searched for.
+    /// The buildings to pick from: whatever is typed and searched for, with
+    /// the level the loadout is for there to be asked about.
     fn pick_filter(&self) -> Filter {
-        let mut condition = "kind IN ('tower', 'harvester')".to_string();
-        if !self.db.save.is_empty() {
-            condition += " AND unlocked";
-        }
+        let of = self.loadout_level();
         Filter {
             search: self.loadout_search.clone(),
             glob: self.loadout_modal.input.to_lowercase(),
-            condition,
+            condition: "kind IN ('tower', 'harvester')".to_string(),
+            rules: of.as_ref().map_or_default(|level| level.rules.clone()),
+            starters: of.as_ref().map_or_default(|level| level.starters),
             ..Filter::default()
         }
     }
 
     /// Finds the buildings to pick from again, if what they are found for has changed.
     fn refresh_picks(&mut self) {
-        let typed = self.loadout_modal.input.as_str();
-        let found_for = format!("{typed}|{}|{:?}", search_sql(&self.loadout_search), self.sort);
+        let filter = self.pick_filter();
+        let found_for = format!("{filter:?}|{:?}", self.sort);
         if self.picks.found_for.as_ref() == Some(&found_for) {
             return;
         }
         self.picks.found_for = Some(found_for);
-        match self.store.search(&self.db, &self.pick_filter(), self.sort, None, MOST) {
+        match self.store.search(&self.db, &filter, self.sort, None, MOST) {
             Ok(found) => {
                 self.picks = Picks { ids: found.ids, total: found.total, ..std::mem::take(&mut self.picks) };
                 (self.picks.selected, self.picks.offset, self.picks.error) = (0, 0, None);
@@ -335,17 +335,16 @@ impl App {
         if let Some(error) = &self.picks.error {
             block = block.title_bottom(Line::styled(error.clone(), theme::error()));
         } else if count >= LOADOUT_MAX {
-            block = block.title_bottom(Line::styled("full", Style::new().fg(Color::Yellow)));
+            block = block.title_bottom(Line::styled("Full", Style::new().fg(Color::Yellow)));
         }
         Self::text_box(f, input, block, &field, Style::new(), !self.confirm_quit);
         self.scrolls.add(input, Self::field_pane(Typed::Loadout, input));
-        let of = if self.db.save.is_empty() { "Buildings" } else { "Unlocked" };
         let sql = search_sql(&self.loadout_search);
         let said = vec![
-            Line::from(vec![Span::styled(format!("{of}: "), dim()), Span::raw(self.picks.total.to_string())]),
+            Line::from(vec![Span::styled("Buildings: ", dim()), Span::raw(self.picks.total.to_string())]),
             Line::from(vec![
                 Span::styled("Search: ", dim()),
-                Span::raw(if sql.is_empty() { "none".to_string() } else { sql }),
+                Span::raw(if sql.is_empty() { "(all)".to_string() } else { sql }),
             ]),
         ];
         let beside =
@@ -369,9 +368,18 @@ impl App {
         let list = Rect { x: body.x + wide, width: body.width - wide, ..body };
         let held = self.built.loadout.clone();
         let cursor = self.loadout_modal.cursor;
+        let level = self.loadout_level();
+        // Struck out: of the loadout, what is left behind; of the rest, what could not start.
+        let behind = self.left_behind(level.as_ref());
+        let cannot: HashSet<UnitId> = match &level {
+            Some(level) => {
+                let barred = |id: &&UnitId| !level.starters.allow(&self.unit(**id).word);
+                self.picks.ids.iter().filter(barred).copied().collect()
+            }
+            None => HashSet::new(),
+        };
         let shown = if self.grid {
-            let tiles =
-                Tiles { ids: &held, slots: LOADOUT_MAX, selected: cursor, level: self.level.as_ref() };
+            let tiles = Tiles { ids: &held, slots: LOADOUT_MAX, selected: cursor, barred: Some(&behind) };
             let shown = tiles.render(self, f, left);
             shown.count(f, under_tiles);
             (self.loadout_modal.across, self.loadout_modal.down) = (shown.fit.across, shown.fit.down);
@@ -380,7 +388,7 @@ impl App {
             let top = Rect { height: (cells(LOADOUT_MAX) + 1).min(left.height), ..left };
             let table = WordTable {
                 selected: Some(cursor),
-                level: self.level.as_ref(),
+                barred: Some(&behind),
                 boost: self.boost(),
                 ..WordTable::new(&held)
             };
@@ -404,7 +412,7 @@ impl App {
         let table = WordTable {
             offset,
             selected: Some(selected),
-            level: self.level.as_ref(),
+            barred: Some(&cannot),
             held: Some(&self.built.loadout),
             boost: self.boost(),
             ..WordTable::new(&self.picks.ids)

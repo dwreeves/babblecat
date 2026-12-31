@@ -31,9 +31,9 @@ impl SplitSort {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            SplitSort::Points => "total points",
-            SplitSort::Towers => "towers",
-            SplitSort::Longest => "longest word",
+            SplitSort::Points => "Total points",
+            SplitSort::Towers => "Towers",
+            SplitSort::Longest => "Longest word",
         }
     }
 }
@@ -79,9 +79,9 @@ impl SplitSearch {
 pub(crate) struct Limits {
     /// The level's rules between the words built together.
     pub(crate) unique: Unique,
-    /// What is asked of a split, a bit each. Some word of it must have each:
-    /// a stat, the condition.
-    pub(crate) stats: u64,
+    /// Whether a split is searched for a word: one of its words must be
+    /// `Candidate::sought`.
+    pub(crate) seek: bool,
     /// How many patterns a split must match, each with a word of its own, so
     /// that the same pattern twice asks for two words.
     pub(crate) patterns: u32,
@@ -94,8 +94,8 @@ pub(crate) struct Limits {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Candidate {
     pub(crate) id: UnitId,
-    /// Which of `Limits::stats` it has, a bit each.
-    pub(crate) stats: u64,
+    /// Whether it is a word splits are searched for: it meets the whole search.
+    pub(crate) sought: bool,
     /// Which of the patterns it matches, a bit each.
     pub(crate) patterns: u16,
 }
@@ -104,7 +104,7 @@ impl Candidate {
     /// A word with nothing that is asked of a split.
     #[cfg(test)]
     pub(crate) fn plain(id: UnitId) -> Candidate {
-        Candidate { id, stats: 0, patterns: 0 }
+        Candidate { id, sought: false, patterns: 0 }
     }
 }
 
@@ -186,8 +186,7 @@ struct Word {
     points: u32,
     kind: WordKind,
     initial: u8,
-    /// The stats it has, a bit each.
-    stats: u64,
+    sought: bool,
     /// The patterns it matches, a bit each.
     patterns: u16,
 }
@@ -227,8 +226,8 @@ struct Sums {
     harvesters: u32,
     mods: u32,
     longest: u32,
-    /// The stats some word has, a bit each.
-    stats: u64,
+    /// Whether some word is one the splits are searched for.
+    sought: bool,
     /// The squares of the words' lengths, summed: more for fewer, longer words.
     len_squares: u32,
     /// The same of their letter points.
@@ -240,7 +239,7 @@ impl Sums {
         self.words += 1;
         self.letters += word.len;
         self.points += word.points;
-        self.stats |= word.stats;
+        self.sought |= word.sought;
         self.len_squares += word.len * word.len;
         self.point_squares += word.points * word.points;
         self.longest = self.longest.max(word.len);
@@ -327,7 +326,7 @@ impl Walk<'_> {
         if (s.perfect && sums.letters != self.rack_len)
             || sums.words < s.min_words
             || sums.towers < s.min_towers
-            || sums.stats & self.limits.stats != self.limits.stats
+            || (self.limits.seek && !sums.sought)
             || sums.harvesters < s.min_harvesters
             || sums.mods < s.min_mods
         {
@@ -384,10 +383,10 @@ pub(crate) fn splits(
 ) -> Splits {
     let mut words: Vec<Word> = candidates
         .iter()
-        .map(|&Candidate { id, stats, patterns }| {
+        .map(|&Candidate { id, sought, patterns }| {
             let u = &db[id];
             Word {
-                stats,
+                sought,
                 patterns,
                 id,
                 need: Packed::of(&u.counts),

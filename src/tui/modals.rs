@@ -64,8 +64,7 @@ impl App {
         let typed = self.level_modal.input.to_string();
         let typed = typed.as_str();
         // The loadout, checked against the level typed.
-        let playable = !typed.is_empty() && self.db.level_problem(typed).is_none();
-        let spans = self.loadout_spans(playable.then(|| Level::of(typed)).as_ref());
+        let spans = self.loadout_spans(self.typed_level().as_ref());
         let beside =
             Rect::new(input.right() + 1, inner.y + 1, inner.width.saturating_sub(input.width + 1), 1);
         let beside = beside.intersection(inner);
@@ -249,18 +248,13 @@ impl App {
             );
         }
         let mut x = area.x + VALUE_AT;
-        let mut first_radio = true;
         for (n, Pick { label, mark }) in choices.into_iter().enumerate() {
-            // A radio group's first choice is its default; anything else stands out.
-            let default = matches!(mark, Mark::Radio(_)) && first_radio;
-            if matches!(mark, Mark::Radio(_)) {
-                first_radio = false;
-            }
-            // A tick box says must with a tick, must not with a cross.
+            // A tick box says must with a tick, must not with a cross. A radio
+            // button off its default stands out.
             let (shown, style) = match mark {
-                Mark::Radio(true) if default => ("(o)", Style::new()),
-                Mark::Radio(true) => ("(o)", changed()),
-                Mark::Radio(false) => ("( )", Style::new()),
+                Mark::Radio { on: true, default: true } => ("(o)", Style::new()),
+                Mark::Radio { on: true, default: false } => ("(o)", changed()),
+                Mark::Radio { on: false, .. } => ("( )", Style::new()),
                 Mark::Tick(Tri::Yes) => ("[\u{2713}]", changed()),
                 Mark::Tick(Tri::No) => ("[\u{2717}]", theme::error().add_modifier(Modifier::BOLD)),
                 Mark::Tick(Tri::Any) => ("[ ]", Style::new()),
@@ -392,7 +386,7 @@ impl App {
         // The box gives way to the details beside it.
         let input =
             Rect::new(inner.x, inner.y, inner.width.saturating_sub(half).min(40), 3).intersection(inner);
-        let problem = (!typed.is_empty() && self.db.get(typed).is_none()).then_some("not a word");
+        let problem = (!typed.is_empty() && self.db.get(typed).is_none()).then_some("Not a word");
         let style = if problem.is_none() { Style::new() } else { theme::error() };
         let mut block = Block::bordered().title(" Add word ").border_style(typing());
         if let Some(problem) = problem {
@@ -436,7 +430,7 @@ impl App {
         let shown = if grid {
             // A page of tiles, a line down from the box.
             let page = Rect { y: list.y + 1, height: list.height.saturating_sub(1), ..list };
-            let tiles = Tiles { ids: &words, slots: 0, selected: cursor, level: None };
+            let tiles = Tiles { ids: &words, slots: 0, selected: cursor, barred: None };
             let shown = tiles.render(self, f, page);
             shown.count(f, under);
             (self.used_modal.across, self.used_modal.down) = (shown.fit.across, shown.fit.down);
@@ -609,7 +603,7 @@ fn level_summary(level: &Level, width: u16) -> Vec<Line<'static>> {
             .push(Line::from(vec![Span::styled("\u{25a0} ", Style::new().fg(ORANGE)), Span::raw(d.clone())]));
     }
     if level.descriptions.is_empty() {
-        lines.push(Line::styled("none", dim()));
+        lines.push(Line::styled("(none)", dim()));
     }
     lines.push(Line::default());
     lines

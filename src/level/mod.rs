@@ -65,15 +65,17 @@ pub(crate) struct Ones {
 /// A level's restrictions on starting buildings (the game's `StarterWordAllowed`).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Starters {
-    same_ends: bool,
-    start_vowel: bool,
+    pub(crate) same_ends: bool,
+    pub(crate) start_vowel: bool,
     /// The same letter twice in a row.
-    double_letter: bool,
+    pub(crate) double_letter: bool,
     /// 0 for no limit.
-    max_len: usize,
-    unique_letters: bool,
+    pub(crate) max_len: usize,
+    pub(crate) unique_letters: bool,
     /// Uppercase.
-    first_letter: Option<u8>,
+    pub(crate) first_letter: Option<u8>,
+    /// How many buildings may be brought: the slots past it are dropped. 0 for no limit.
+    pub(crate) most: usize,
 }
 
 impl Starters {
@@ -82,7 +84,14 @@ impl Starters {
         self.first_letter
     }
 
-    /// Whether `word` may start the level.
+    /// Which of the loadout's buildings start the level, slot by slot: those
+    /// in the slots it has, that it lets start.
+    pub(crate) fn bring<'a>(&self, loadout: impl Iterator<Item = &'a str>) -> Vec<bool> {
+        let slots = if self.most == 0 { usize::MAX } else { self.most };
+        loadout.enumerate().map(|(slot, word)| slot < slots && self.allow(word)).collect()
+    }
+
+    /// Whether `word` may start the level, wherever in the loadout it is.
     pub(crate) fn allow(&self, word: &str) -> bool {
         let word = word.to_ascii_uppercase();
         let letters = word.as_bytes();
@@ -224,6 +233,8 @@ impl Level {
             Mod::UniqueTowerLetter => self.unique.tower_letter = true,
             Mod::UniqueTowerLen => self.unique.tower_len = true,
             Mod::UniqueModLen => self.unique.mod_len = true,
+            Mod::LoadoutTwo => self.starters.most = 3,
+            Mod::LoadoutOne => self.starters.most = 2,
             Mod::StartersSameEnds => self.starters.same_ends = true,
             Mod::StartersStartVowel => self.starters.start_vowel = true,
             Mod::StartersDoubleLetter => self.starters.double_letter = true,

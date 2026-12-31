@@ -8,18 +8,18 @@ expression: screen(&mut app)
 ┌ Off by ─┐┌ Pattern ─────────────┐┌ Condition ──────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │         ││                      ││                                                                                                                 │
 └─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- Level: none
- Kind: all   Sort: rating   Search: none   Matches: 20
+ Level: (not set)
+ Sort: Rating   Search: (all)   Matches: 20
  Used (0):
 ┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ↗ ───────────────────────────────────────────────────────────┐
 │Word                     Pts Rating Stats                                   ││DRILLABILITIES (tower)                                ██████████      │
 │DRILLABILITIES   TWR      17   38.0 HP 140, ARMOR 6                         ││HP:      140                                        ▓▓▓▓████▓▓████    │
 │BANANA           TWR       8   17.0 DMG 13 (-2┌ Sort ────────────────────────────────────────────────┐                              ▓▓████▓▓▓▓████  │
 │FARM             HRV       9   15.0 wood, HARV│ Sort by                                              │                              ▓▓████  ▓▓████  │
-│RETAIN           MOD       6   15.0 x1.2 HP   │ (o) rating                                           │                              ▓▓████  ▓▓████  │
-│RETINA           TWR       6   15.0 DMG 14 (-1│ ( ) points                                           │                              ▓▓████  ████    │
-│AXE              TWR      10   14.5 DMG 19, Pi│ ( ) length                                           │                              ██████████      │
-│FRY              MOD ♥·    9   13.5 +19 Dmg   │ ( ) a-z                                              │                            ▓▓▓▓▓▓▓▓▓▓        │
+│RETAIN           MOD       6   15.0 x1.2 HP   │ (o) Rating                                           │                              ▓▓████  ▓▓████  │
+│RETINA           TWR       6   15.0 DMG 14 (-1│ ( ) Points                                           │                              ▓▓████  ████    │
+│AXE              TWR      10   14.5 DMG 19, Pi│ ( ) Length                                           │                              ██████████      │
+│FRY              MOD ♥·    9   13.5 +19 Dmg   │ ( ) A-Z                                              │                            ▓▓▓▓▓▓▓▓▓▓        │
 │FARE             HRV       7   13.0 wood      │                                                      │                                              │
 │FINE             MOD       7   13.0 +5 Pierce │ [ ] Only words with a bonus                          │                                              │
 │FIRE             TWR       7   13.0 DMG 21, Bu│                                                      │                                              │
@@ -37,4 +37,4 @@ expression: screen(&mut app)
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 └────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
-                           Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit
+                           Enter Build   ^S Rack mode   ^L Level   ^R Search   ^D Loadout   ^O Options   ^G Help   ^Q Quit

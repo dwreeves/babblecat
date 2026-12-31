@@ -107,7 +107,7 @@ fn find(app: &mut App, text: &str) -> (usize, usize) {
 /// The column headings of the word list.
 fn list_headings(app: &mut App) -> String {
     let shown = screen(app);
-    let line = shown.lines().find(|line| line.contains("Rating")).unwrap();
+    let line = shown.lines().find(|line| line.contains("Pts Rating")).unwrap();
     line.chars().take(75).collect()
 }
 
@@ -225,7 +225,7 @@ fn building_a_word() {
     let mut app = fixture_app();
     type_text(&mut app, "soupnewfry");
     select(&mut app, "soup");
-    click(&mut app, "Enter build");
+    click(&mut app, "Enter Build");
     assert_eq!(app.built.used, [id_of(&app, "soup")]);
     // Its letters leave the rack.
     assert_eq!((app.inputs.letters.as_str(), listed(&app)), ("NEWFRY", vec!["fry", "new"]));
@@ -234,7 +234,7 @@ fn building_a_word() {
     select(&mut app, "fry");
     let shown = screen(&mut app);
     assert!(shown.contains("Bonus") && shown.contains('\u{2b51}'), "{shown}");
-    assert!(shown.contains("SEMANTIC BONUSES: SOUP (+50%)"), "{shown}");
+    assert!(shown.contains("SEMANTIC BONUSES: FRY \u{2192} SOUP (+50%)"), "{shown}");
     // A mod's partners are buildings, with the built one first.
     let partners = app.partner_data().unwrap();
     assert_eq!((partners.built, partners.status(0)), (1, Status::Built));
@@ -379,7 +379,7 @@ fn used_words_modal() {
 #[test]
 fn loadout() {
     let mut app = fixture_app();
-    assert!(!screen(&mut app).contains("Loadout"));
+    assert!(!screen(&mut app).contains("Loadout ("));
     ctrl(&mut app, 'd');
     assert_eq!(app.popup, Some(Popup::Loadout));
     // What is typed narrows the list to pick from: only buildings, and of
@@ -398,7 +398,7 @@ fn loadout() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.built.loadout, [soup]);
     let shown = screen(&mut app);
-    assert!(shown.contains("Loadout (1/5)") && shown.contains("Unlocked: 1"), "{shown}");
+    assert!(shown.contains("Loadout (1/5)") && shown.contains("Buildings: 1"), "{shown}");
     // The one in the modal's list, not the word list's behind it.
     let (column, row) = find_all(&mut app, "STONE").into_iter().max_by_key(|at| at.0).unwrap();
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 1, row);
@@ -589,7 +589,7 @@ fn help_scrolls() {
     ctrl(&mut app, 'g');
     let top = screen_sized(&mut app, 100, 14);
     assert!(top.contains("Boxes") && top.contains("\u{25bc}") && top.contains("Close Esc"));
-    assert!(!top.contains("Loadout"));
+    assert!(!top.contains("Loadout ("));
     press(&mut app, KeyCode::End);
     let end = screen_sized(&mut app, 100, 14);
     // The tabs stay where they are while the text under them scrolls.
@@ -611,7 +611,7 @@ fn help_scrolls() {
     assert!(screen(&mut app).contains("Please use responsibly"));
     // A row of Navigation does what its key does.
     click(&mut app, "Navigation");
-    click(&mut app, "used words");
+    click(&mut app, "Used words");
     assert_eq!(app.popup, Some(Popup::Used));
 }
 
@@ -986,7 +986,7 @@ fn narrow_screens_stack_the_panes() {
     let row = |text: &str| shown.lines().position(|line| line.contains(text)).unwrap();
     assert!(row(" Words ") < row(" Details ") && row(" Details ") < row(" Semantic Bonuses "));
     // Every button is there, on as many lines as they take.
-    assert!(shown.contains("^Q quit") && shown.contains("^G help"));
+    assert!(shown.contains("^Q Quit") && shown.contains("^G Help"));
     // The rack keeps its tiles, skinny ones.
     type_text(&mut app, "soup");
     let tiled = screen_sized(&mut app, 68, 50);
@@ -996,7 +996,7 @@ fn narrow_screens_stack_the_panes() {
 #[test]
 fn level_modal() {
     let mut app = fixture_app();
-    click(&mut app, "^L level");
+    click(&mut app, "^L Level");
     assert_eq!(app.popup, Some(Popup::Level));
     // A mod can't be a level: the game's own refusal, and Load does nothing.
     type_text(&mut app, "fine");
@@ -1028,7 +1028,7 @@ fn level_modal() {
 #[test]
 fn status_line_opens_modals() {
     let mut app = fixture_app();
-    for (text, popup) in [("Kind: ", Popup::Search), ("Sort: ", Popup::View), ("Search: ", Popup::Search)] {
+    for (text, popup) in [("Sort: ", Popup::View), ("Search: ", Popup::Search)] {
         click(&mut app, text);
         assert_eq!(app.popup, Some(popup), "{text}");
         // A click outside a modal closes it.
@@ -1048,7 +1048,7 @@ fn status_line_opens_modals() {
 #[test]
 fn advanced_search_by_mouse() {
     let mut app = fixture_app();
-    click(&mut app, "^R search");
+    click(&mut app, "^R Search");
     assert_eq!(app.popup, Some(Popup::Search));
     // The arrow to the right of a value raises it.
     let (_, row) = find(&mut app, "Min length");
@@ -1062,17 +1062,17 @@ fn advanced_search_by_mouse() {
 
     // Tick boxes and radio buttons.
     // A tick box steps from blank to must, to must not, and back.
-    click(&mut app, "] mod");
+    click(&mut app, "] Mod");
     assert_eq!(app.search.kinds, BTreeSet::from([WordKind::Mod]));
-    click(&mut app, "] mod");
+    click(&mut app, "] Mod");
     assert_eq!((app.search.kinds.len(), &app.search.kinds_not), (0, &BTreeSet::from([WordKind::Mod])));
-    assert!(screen(&mut app).contains("[\u{2717}] mod") && listed(&app).iter().all(|w| *w != "fine"));
-    click(&mut app, "] mod");
-    assert!(app.search.kind_names().is_empty());
-    click(&mut app, ") consonant");
+    assert!(screen(&mut app).contains("[\u{2717}] Mod") && listed(&app).iter().all(|w| *w != "fine"));
+    click(&mut app, "] Mod");
+    assert!(app.search.kinds.is_empty() && app.search.kinds_not.is_empty());
+    click(&mut app, ") Consonant");
     assert_eq!(app.search.rules.start, Edge::Consonant);
-    click(&mut app, "] wood");
-    click(&mut app, "] ore");
+    click(&mut app, "] Wood");
+    click(&mut app, "] Ore");
     assert_eq!(app.search.harvests, [Resource::Wood, Resource::Ore]);
     click(&mut app, "All unique letters");
     press(&mut app, KeyCode::Right);
@@ -1248,7 +1248,7 @@ fn game_partners() {
     select(&mut app, "soup");
     press(&mut app, KeyCode::Enter);
     select(&mut app, "fry");
-    assert!(screen(&mut app).contains("SEMANTIC BONUSES: SOUP (+50%)"));
+    assert!(screen(&mut app).contains("SEMANTIC BONUSES: FRY \u{2192} SOUP (+50%)"));
     press(&mut app, KeyCode::Enter);
     let (fry, rye, soup) = (id_of(&app, "fry"), id_of(&app, "rye"), id_of(&app, "soup"));
     assert_eq!(app.built.fits[&rye], [Fit { partner: fry, fraction: 1.0 }]);
@@ -1383,7 +1383,7 @@ fn save_marks() {
     assert!(row.contains("HRV \u{2665}\u{25cf}\u{2b51}"), "{row}");
     let fry = shown.lines().find(|line| line.contains("FRY              MOD")).unwrap();
     assert!(fry.contains("MOD \u{2665}\u{00b7} "), "{fry}");
-    assert!(shown.contains("\u{2665} favorite  \u{25cf} unlocked  \u{2b51} mastered"), "{shown}");
+    assert!(shown.contains("\u{2665} Favorite  \u{25cf} Unlocked  \u{2b51} Mastered"), "{shown}");
     // Its goals are all ticked; STONE has only its second.
     assert!(
         shown.contains("MASTERY:") && shown.contains("[\u{2713}] ") && !shown.contains("[ ] "),
@@ -1391,7 +1391,7 @@ fn save_marks() {
     );
     select(&mut app, "stone");
     let shown = screen_sized(&mut app, 150, 56);
-    assert!(shown.contains("\u{2b52} partially mastered"), "{shown}");
+    assert!(shown.contains("\u{2b52} Partially mastered"), "{shown}");
     let ticks: Vec<&str> = shown
         .lines()
         .filter(|line| line.contains("] "))
@@ -1408,26 +1408,26 @@ fn save_marks() {
 
     // The Status boxes of the advanced search: a tick for must, a cross for must not.
     ctrl(&mut app, 'r');
-    click(&mut app, "] favorite");
+    click(&mut app, "] Favorite");
     assert_eq!(listed(&app), ["fry", "soup"]);
-    click(&mut app, "] unlocked");
-    click(&mut app, "] unlocked");
+    click(&mut app, "] Unlocked");
+    click(&mut app, "] Unlocked");
     assert_eq!((app.search_text().as_str(), listed(&app)), ("NOT (unlocked) AND favorite", vec!["fry"]));
     let shown = screen(&mut app);
-    assert!(shown.contains("[\u{2713}] favorite") && shown.contains("[\u{2717}] unlocked"), "{shown}");
+    assert!(shown.contains("[\u{2713}] Favorite") && shown.contains("[\u{2717}] Unlocked"), "{shown}");
     // By key: pointing at the row, a status's letter steps it.
     hover(&mut app, "Status");
     type_text(&mut app, "u");
     assert_eq!(app.search_text(), "favorite");
     type_text(&mut app, "k");
     assert_eq!(app.search.status.get(&crate::filter::Status::Known), Some(&true));
-    click(&mut app, "] partially mastered");
+    click(&mut app, "] Partially mastered");
     assert_eq!(listed(&app).len(), 0);
     click(&mut app, "Reset");
-    click(&mut app, "] mastered");
+    click(&mut app, "] Mastered");
     assert_eq!(listed(&app), ["soup"]);
     press(&mut app, KeyCode::Esc);
-    assert!(screen(&mut app).contains("Search: mastered"));
+    assert!(screen(&mut app).contains("Search: Mastered"));
 }
 
 /// With only known words shown, nothing else appears anywhere: not in the list, not among partners.
@@ -1605,8 +1605,11 @@ fn rack_mode() {
     let shown = screen(&mut app);
     insta::assert_snapshot!(shown);
     // Both mods get a bonus on the building beside them: each card says with what.
-    assert!(shown.contains("SEMANTIC BONUSES: FRY (+50%), NEW (+50%)"), "{shown}");
-    assert!(shown.contains("SEMANTIC BONUSES: SOUP (+50%)"), "{shown}");
+    assert!(
+        shown.contains("SEMANTIC BONUSES: FRY \u{2192} SOUP (+50%), NEW \u{2192} SOUP (+50%)"),
+        "{shown}"
+    );
+    assert!(shown.contains("SEMANTIC BONUSES: FRY \u{2192} SOUP (+50%)"), "{shown}");
     assert!(!shown.contains("Semantic Bonuses"), "{shown}");
 
     // Without the X it uses every letter, which the advanced search can ask for.
@@ -1629,14 +1632,13 @@ fn rack_mode() {
     assert_eq!(app.split.rows.len(), 2);
     press(&mut app, KeyCode::Esc);
 
-    // The word's own criteria still say which words a split may hold.
+    // What is searched for is asked of the split: one of its words must be it, not each.
     app.search.kinds.insert(WordKind::Mod);
     app.refresh();
-    assert_eq!(names(&app, 0), ["fry", "new"]);
+    assert_eq!(names(&app, 0), ["soup", "fry", "new"]);
     app.search = Search::default();
     app.refresh();
 
-    // A stat asked for is asked of the split: one of its words must have it, not each.
     let soup_only: Vec<String> = app
         .store
         .search_stats
@@ -1658,6 +1660,10 @@ fn rack_mode() {
         (app.split.rows.len(), names(&app, 0)),
         (1, vec!["soup".to_string(), "fry".into(), "new".into()])
     );
+    // All of it of the one word: no mod has what only soup has.
+    app.search.kinds.insert(WordKind::Mod);
+    app.refresh();
+    assert!(app.split.rows.is_empty());
     app.search = Search::default();
     app.refresh();
 
@@ -1672,7 +1678,7 @@ fn rack_mode() {
     // Its own orders.
     ctrl(&mut app, 'k');
     let shown = screen(&mut app);
-    assert!(shown.contains("total points") && !shown.contains("Only words with a bonus"), "{shown}");
+    assert!(shown.contains("Total points") && !shown.contains("Only words with a bonus"), "{shown}");
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     assert_eq!((app.split.sort, app.popup), (crate::split::SplitSort::Towers, None));
@@ -2166,11 +2172,11 @@ fn mastery_stats() {
     assert_eq!((app.mastery_stats, app.list.error.clone()), (MasteryStats::All, None));
     assert!(screen(&mut app).contains("[\u{2713}] All"));
     let (all, kept) = (card(&mut app, stone), app.take_options().unwrap());
-    assert!(all.contains("WITHOUT MASTERY:") && all.contains("partially mastered"), "{all}");
+    assert!(all.contains("WITHOUT MASTERY:") && all.contains("Partially mastered"), "{all}");
     assert_eq!(card(&mut app, soup), mastered);
     app.perform(Action::Mastery(MasteryStats::None));
     let none = card(&mut app, soup);
-    assert!(none.contains("WITH MASTERY:") && none.contains("\u{2b51} mastered"), "{none}");
+    assert!(none.contains("WITH MASTERY:") && none.contains("\u{2b51} Mastered"), "{none}");
     assert_eq!(card(&mut app, stone), partly);
     // A goal's level opens as a word.
     press(&mut app, KeyCode::Esc);
@@ -2233,7 +2239,7 @@ fn searching_for_levels() {
     press(&mut app, KeyCode::Tab);
     let shown = screen(&mut app);
     assert!(shown.contains("Difficulty") && shown.contains("Starting word restrictions"), "{shown}");
-    assert!(shown.contains("[ ] Your starting buildings must start with the letter  <  any"), "{shown}");
+    assert!(shown.contains("[ ] Your starting buildings must start with the letter  <  Any"), "{shown}");
     // A difficulty by its first letter: only the words that make a level of it are left.
     let tier = Level::of("banana").difficulty;
     let row = search::SEARCH_ROWS - search::LEVEL_ROWS + usize::from(tier >= crate::level::Tier::VeryHard);
@@ -2331,7 +2337,7 @@ fn every_view_has_its_own_search() {
     press(&mut app, KeyCode::Char('t'));
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.popup, Some(Popup::Loadout));
-    assert!(screen(&mut app).contains("Search: kind IN ('tower')"));
+    assert!(screen(&mut app).contains("Search: unlocked AND kind IN ('tower')"));
     assert_eq!((app.search.clone(), app.loadout_search == Search::default()), (Search::default(), false));
     press(&mut app, KeyCode::Esc);
     // And the word list's own leaves both alone.
@@ -2340,5 +2346,132 @@ fn every_view_has_its_own_search() {
     press(&mut app, KeyCode::Char('m'));
     press(&mut app, KeyCode::Enter);
     assert!(app.popup.is_none() && listed(&app).len() < words);
-    assert_eq!(search_sql(&app.loadout_search), "kind IN ('tower')");
+    assert_eq!(search_sql(&app.loadout_search), "unlocked AND kind IN ('tower')");
+}
+
+/// A word that makes no level has no way to one: no button, no tab.
+#[test]
+fn no_level_for_a_mod() {
+    let mut app = fixture_app();
+    let (soup, new) = (id_of(&app, "soup"), id_of(&app, "new"));
+    assert!(app.makes_level(soup) && !app.makes_level(new));
+    for (id, level) in [(soup, true), (new, false)] {
+        app.open_word(id);
+        assert_eq!(screen(&mut app).contains("Rack splits   Level"), level);
+        // Tab goes round the tabs the word has.
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Tab);
+        }
+        let on_level = app.word.as_ref().and_then(word::WordModal::tab) == Some(word::Tab::Level);
+        assert_eq!(on_level, level);
+        press(&mut app, KeyCode::Esc);
+    }
+}
+
+/// The loadout opened from the level modal is picked for the level typed
+/// there, loaded or not: what that level won't let start is struck out.
+#[test]
+fn loadout_over_a_typed_level() {
+    use ratatui::style::Modifier;
+    let mut app = fixture_app();
+    std::sync::Arc::make_mut(&mut app.db).save = crate::data::Save::default();
+    app.loadout_search = app.default_search(Scope::Loadout);
+    let struck = |app: &mut App| {
+        screen(app);
+        let mut terminal = Terminal::new(TestBackend::new(150, 36)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer.content.iter().filter(|cell| cell.modifier.contains(Modifier::CROSSED_OUT)).count()
+    };
+    // A level of the fixture's that won't let one of its buildings start.
+    let buildings = ["drillabilities", "banana", "farm", "retina", "axe", "fare", "fire", "fore", "stone"];
+    let pairs = buildings.iter().flat_map(|level| buildings.iter().map(move |word| (*level, *word)));
+    let (level, word) = pairs
+        .into_iter()
+        .find(|(level, word)| app.db.level_problem(level).is_none() && !Level::of(level).starters.allow(word))
+        .unwrap();
+    ctrl(&mut app, 'l');
+    type_text(&mut app, level);
+    ctrl(&mut app, 'd');
+    assert!(app.level.is_none() && app.popup == Some(Popup::Loadout));
+    type_text(&mut app, word);
+    assert_eq!(struck(&mut app), word.len());
+    // Opened on its own, there is no level to pick for.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    ctrl(&mut app, 'd');
+    assert_eq!(struck(&mut app), 0);
+}
+
+/// The word list is of what the level lets be played, unless its search says
+/// otherwise: then what it doesn't is struck out.
+#[test]
+fn words_the_level_bars() {
+    let mut app = fixture_app();
+    let all = listed(&app).len();
+    // A level of the fixture's with a rule that some word breaks.
+    let level = ["drillabilities", "banana", "farm", "retina", "axe", "fare", "fire", "fore", "stone"]
+        .into_iter()
+        .find(|word| {
+            app.ask_level(word);
+            while app.confirm_level.is_some() {
+                press(&mut app, KeyCode::Enter);
+            }
+            (1..all).contains(&listed(&app).len())
+        })
+        .unwrap();
+    let played = listed(&app).len();
+    assert!(app.list.barred.is_empty(), "{level}");
+    // Any: the rest are listed too, and they are the ones struck out.
+    ctrl(&mut app, 'r');
+    click(&mut app, "Meets level restrictions");
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!((listed(&app).len(), app.list.barred.len()), (all, all - played));
+    assert!(screen(&mut app).contains("Search: Restricted too"));
+    // No: only those.
+    app.search.meets.level = Tri::No;
+    app.refresh();
+    assert_eq!((listed(&app).len(), app.list.barred.len()), (all - played, all - played));
+}
+
+/// A level that lets fewer buildings in drops the last slots of the loadout.
+#[test]
+fn a_level_with_fewer_slots() {
+    use crate::level::Starters;
+    let mut app = fixture_app();
+    let ids = ["soup", "stone", "farm", "banana"].map(|word| id_of(&app, word));
+    app.edit_loadout(|loadout| loadout.extend(ids));
+    let mut level = Level::of("stone");
+    // No letter twice, and two slots: banana is out for its letters, farm for its slot.
+    level.starters = Starters { most: 3, unique_letters: true, ..Starters::default() };
+    assert_eq!(app.starting(Some(&level)), ids[..3]);
+    level.starters.most = 2;
+    assert_eq!(app.starting(Some(&level)), ids[..2]);
+    let behind = app.left_behind(Some(&level));
+    assert!(behind.len() == 2 && behind.contains(&ids[2]) && behind.contains(&ids[3]));
+    assert_eq!(app.starting(None), ids);
+}
+
+/// The loadout is picked from what is unlocked, as its search says from the
+/// start: unticked, every building is there to pick.
+#[test]
+fn the_loadout_search_begins_unlocked() {
+    let mut app = fixture_app();
+    ctrl(&mut app, 'd');
+    screen(&mut app);
+    let unlocked = app.picks.ids.len();
+    ctrl(&mut app, 'r');
+    let shown = screen(&mut app);
+    assert!(shown.contains("[\u{2713}] Unlocked"), "{shown}");
+    assert!(shown.contains("Meets level restrictions        (o) Any"), "{shown}");
+    click(&mut app, "] Unlocked");
+    click(&mut app, "] Unlocked");
+    press(&mut app, KeyCode::Esc);
+    screen(&mut app);
+    assert!(app.picks.ids.len() > unlocked);
+    // Reset goes back to where it began.
+    ctrl(&mut app, 'r');
+    ctrl(&mut app, 'x');
+    assert_eq!(app.loadout_search, app.default_search(Scope::Loadout));
 }

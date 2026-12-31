@@ -119,21 +119,30 @@ pub(super) fn marks(m: Marks, tones: bool) -> Line<'static> {
     ])
 }
 
+/// Slots in a line: what each holds, or a dash for an empty one.
+pub(super) fn slots(held: impl Iterator<Item = Option<Span<'static>>>) -> Vec<Span<'static>> {
+    held.flat_map(|slot| match slot {
+        Some(span) => [span, Span::raw("  ")],
+        None => [Span::styled("-", dim()), Span::raw(" ")],
+    })
+    .collect()
+}
+
 /// The same in words, for the Details pane; `None` when the save says nothing.
 pub(super) fn marks_line(m: Marks) -> Option<Line<'static>> {
     let mut parts: Vec<Span> = Vec::new();
     if m.favorite {
-        parts.push(Span::styled("\u{2665} favorite", Style::new().fg(Color::Magenta)));
+        parts.push(Span::styled("\u{2665} Favorite", Style::new().fg(Color::Magenta)));
     }
     if m.unlocked {
-        parts.push(Span::styled("\u{25cf} unlocked", Style::new().fg(Color::Green)));
+        parts.push(Span::styled("\u{25cf} Unlocked", Style::new().fg(Color::Green)));
     } else if m.known {
-        parts.push(Span::styled("\u{00b7} known", Style::new().fg(Color::Green)));
+        parts.push(Span::styled("\u{00b7} Known", Style::new().fg(Color::Green)));
     }
     let mastery = match m.mastery {
         0 => None,
-        MASTERED => Some("\u{2b51} mastered"),
-        _ => Some("\u{2b52} partially mastered"),
+        MASTERED => Some("\u{2b51} Mastered"),
+        _ => Some("\u{2b52} Partially mastered"),
     };
     parts.extend(mastery.map(|text| Span::styled(text, Style::new().fg(MASTERY))));
     if parts.is_empty() {

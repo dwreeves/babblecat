@@ -3,7 +3,7 @@
 
 use super::glyph::glyph_small;
 use super::layout::{Linked, cells, scrolled, wrap_around};
-use super::theme::{self, ORANGE, accent, dim, kind_color, lacking, pane, pct};
+use super::theme::{self, ORANGE, accent, dim, kind_color, lacking, pane};
 use super::word::{Rows, TableKind};
 use super::{Action, App, MAX_ROWS, Pane};
 use crate::data::{Kind, LetterCounts, UnitId};
@@ -15,7 +15,7 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The rows of one page, each with its place among them all: only these are
 /// copied to be drawn, however many there are.
@@ -130,34 +130,29 @@ impl App {
         keep: usize,
         search: Option<&Search>,
     ) -> anyhow::Result<Splits> {
-        // Every word of a split comes off the rack: none may be short of a letter.
-        // What is asked for (a stat, the pattern, the condition) is asked of the
-        // split, not of each word: some word must have it.
-        let mut filter = Filter { missing: 0, ..self.filter() };
+        // Every word of a split comes off the rack: none may be short of a
+        // letter, and each must be one the level lets be played.
+        // What is searched for is asked of the split, not of each word: some
+        // one word must meet all of it, the search and the condition together.
+        let mut sought = Filter { missing: 0, ..self.filter() };
         if let Some(search) = search {
-            filter.search = search.clone();
+            sought.search = search.clone();
         }
-        let stats = std::mem::take(&mut filter.search.stats);
-        let glob = std::mem::take(&mut filter.glob);
-        let condition = std::mem::take(&mut filter.condition);
-        let mut asked: Vec<Filter> = stats
-            .into_iter()
-            .map(|stat| Filter {
-                search: Search { stats: vec![stat], ..filter.search.clone() },
-                ..filter.clone()
-            })
-            .collect();
-        // Not of the splits that are there to show a word. Each pattern wants
-        // a word of its own.
+        let glob = std::mem::take(&mut sought.glob);
+        let split = std::mem::take(&mut sought.search.split);
+        // The condition and the patterns are the list's: not asked of the
+        // splits that are there to show a word.
+        if with.is_some() {
+            sought.condition.clear();
+        }
+        let filter = Filter { search: Search::default(), condition: String::new(), ..sought.clone() };
+        let seek = sought != filter;
+        // Each pattern wants a word of its own.
         let mut patterns: Vec<Filter> = Vec::new();
         if with.is_none() {
             let globs = glob.split([',', ' ']).filter(|glob| !glob.is_empty()).take(16);
             patterns = globs.map(|glob| Filter { glob: glob.to_string(), ..filter.clone() }).collect();
-            if !condition.trim().is_empty() {
-                asked.push(Filter { condition, ..filter.clone() });
-            }
         }
-        asked.truncate(64);
         let search = |filter: &Filter| -> anyhow::Result<Vec<UnitId>> {
             match &filter.rack {
                 Some(_) => Ok(self.store.search(&self.db, filter, Sort::Points, None, usize::MAX >> 2)?.ids),
@@ -165,14 +160,8 @@ impl App {
             }
         };
         let ids = search(&filter)?;
-        let mut has: HashMap<UnitId, u64> = ids.iter().map(|&id| (id, 0)).collect();
-        for (bit, asked) in asked.iter().enumerate() {
-            for id in search(asked)? {
-                if let Some(has) = has.get_mut(&id) {
-                    *has |= 1 << bit;
-                }
-            }
-        }
+        let found: HashSet<UnitId> =
+            if seek { search(&sought)?.into_iter().collect() } else { HashSet::new() };
         let mut matches: HashMap<UnitId, u16> = HashMap::new();
         for (bit, pattern) in patterns.iter().enumerate() {
             for id in search(pattern)? {
@@ -181,20 +170,20 @@ impl App {
         }
         let candidate = |&id: &UnitId| Candidate {
             id,
-            stats: has.get(&id).copied().unwrap_or(0),
+            sought: found.contains(&id),
             patterns: matches.get(&id).copied().unwrap_or(0),
         };
         let words: Vec<Candidate> = ids.iter().map(candidate).collect();
         let limits = Limits {
             unique: self.unique(),
-            stats: (0..asked.len()).fold(0, |all, bit| all | (1 << bit)),
+            seek,
             patterns: u32::try_from(patterns.len()).unwrap_or(0),
             with: with.map_or_else(|| self.split.locked.clone(), |with| vec![with]),
         };
         let rack = filter.rack.unwrap_or_default();
         // The list has a sort of its own; the splits of one word come best first.
         let sort = if with.is_some() { SplitSort::Points } else { self.split.sort };
-        Ok(splits(&self.db, &words, &rack, &filter.search.split, sort, &limits, keep))
+        Ok(splits(&self.db, &words, &rack, &split, sort, &limits, keep))
     }
 
     /// Splits the rack again, for the list.
@@ -531,14 +520,8 @@ impl App {
             let mut card = self.card_head(id);
             let partners: Vec<String> = bonuses
                 .iter()
-                .filter_map(|bonus| match (bonus.modifier == id, bonus.building == id) {
-                    (true, _) => Some((bonus.building, bonus.fraction)),
-                    (_, true) => Some((bonus.modifier, bonus.fraction)),
-                    _ => None,
-                })
-                .map(|(other, fraction)| {
-                    format!("{} ({})", self.unit(other).word.to_uppercase(), pct(fraction))
-                })
+                .filter(|bonus| bonus.modifier == id || bonus.building == id)
+                .map(|bonus| self.bonus_text(bonus.modifier, bonus.building, bonus.fraction))
                 .collect();
             if !partners.is_empty() {
                 card.push(Line::from(vec![

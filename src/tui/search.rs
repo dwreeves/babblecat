@@ -4,7 +4,7 @@
 //! stat tick boxes, so a cursor of `SEARCH_ROWS + n` is on the `n`th stat.
 
 use super::{App, SearchForm, Step};
-use crate::filter::{Choice, Double, Edge, Resource, Status, Tick, Tri, WordKind};
+use crate::filter::{Choice, Double, Edge, Resource, Search, Status, Tick, Tri, WordKind};
 use crate::level::{Faction, Group, Mod, Tier};
 use crate::store::search_sql;
 
@@ -35,6 +35,9 @@ pub(super) enum Field {
     /// The second row of the same.
     StatusMore,
     Cursed,
+    /// Whether the level in play would let it start, and let it be played.
+    MeetsStarting,
+    MeetsLevel,
     MinLen,
     MaxLen,
     MinPoints,
@@ -66,7 +69,7 @@ pub(super) const SPLIT_ROWS: usize = 6;
 
 /// The fields in the order the form shows them: what a split is, what a word is and what
 /// the save says of it, then how it is spelled: how much of what, and which letters where.
-pub(super) const FIELDS: [Field; 32] = [
+pub(super) const FIELDS: [Field; 34] = [
     Field::Perfect,
     Field::MinWords,
     Field::MaxWords,
@@ -78,6 +81,8 @@ pub(super) const FIELDS: [Field; 32] = [
     Field::Status,
     Field::StatusMore,
     Field::Cursed,
+    Field::MeetsStarting,
+    Field::MeetsLevel,
     Field::MinLen,
     Field::MaxLen,
     Field::MinPoints,
@@ -197,6 +202,8 @@ impl Field {
             Field::MaxConsonants => "Max consonants",
             Field::MaxVowels => "Max vowels",
             Field::Cursed => "Cursed",
+            Field::MeetsStarting => "Meets starting restrictions",
+            Field::MeetsLevel => "Meets level restrictions",
             Field::LevelTier => "Difficulty",
             Field::LevelFaction => "Faction",
             Field::LevelStarts => "Your starting buildings must start with the letter",
@@ -254,7 +261,7 @@ enum Value {
 
 /// The choice whose label starts with a typed letter.
 fn by_initial<T: Choice>(c: char) -> Option<T> {
-    T::ALL.iter().copied().find(|choice| choice.label().starts_with(c))
+    T::ALL.iter().copied().find(|choice| choice.label().to_lowercase().starts_with(c))
 }
 
 /// A setting's choices as radio buttons: their labels, and which is on.
@@ -323,7 +330,7 @@ impl Value {
     /// Its radio buttons, if that is how it is shown: their labels, and which is on.
     fn radio(self) -> Option<(Vec<&'static str>, usize)> {
         Some(match self {
-            Value::Flag(on) => (vec!["any", "yes"], usize::from(on)),
+            Value::Flag(on) => (vec!["Any", "Yes"], usize::from(on)),
             Value::Edge(edge) => radio_of(edge),
             Value::Tri(tri) => radio_of(tri),
             _ => return None,
@@ -336,7 +343,7 @@ impl Value {
             Value::Least(v) => v.max(lo).to_string(),
             Value::Most(Some(n)) => n.to_string(),
             Value::Letter(Some(letter)) => char::from(letter.to_ascii_uppercase()).to_string(),
-            Value::Most(None) | Value::Letter(None) => "any".to_string(),
+            Value::Most(None) | Value::Letter(None) => "Any".to_string(),
             _ => String::new(),
         }
     }
@@ -369,8 +376,8 @@ pub(super) struct Pick {
 /// How a pick is set.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mark {
-    /// One of a group, of which exactly one is on.
-    Radio(bool),
+    /// One of a group, of which exactly one is on, and one is the view's default.
+    Radio { on: bool, default: bool },
     /// A tick box: must be, must not be, or blank for either.
     Tick(Tri),
 }
@@ -398,7 +405,13 @@ impl App {
 
     /// What a field holds now.
     fn value(&self, field: Field) -> Value {
-        let s = self.scoped();
+        Value::of(self.scoped(), field)
+    }
+}
+
+impl Value {
+    /// What a field holds in a search.
+    fn of(s: &Search, field: Field) -> Value {
         let split = &s.split;
         let r = &s.rules;
         match field {
@@ -426,6 +439,8 @@ impl App {
             Field::MaxConsonants => Value::Most(s.max_consonants),
             Field::MaxVowels => Value::Most(s.max_vowels),
             Field::Cursed => Value::Tri(s.cursed),
+            Field::MeetsStarting => Value::Tri(s.meets.starting),
+            Field::MeetsLevel => Value::Tri(s.meets.level),
             Field::LevelStarts => Value::Letter(s.level.starts),
             Field::LevelCurse => Value::Letter(s.level.curse),
             Field::Kind
@@ -437,7 +452,9 @@ impl App {
             | Field::LevelFaction => Value::Ticks,
         }
     }
+}
 
+impl App {
     /// Gives a field a value of the kind it holds.
     fn set_value(&mut self, field: Field, value: Value) {
         let s = self.scoped_mut();
@@ -468,6 +485,8 @@ impl App {
             (Field::MaxConsonants, Value::Most(n)) => s.max_consonants = n,
             (Field::MaxVowels, Value::Most(n)) => s.max_vowels = n,
             (Field::Cursed, Value::Tri(tri)) => s.cursed = tri,
+            (Field::MeetsStarting, Value::Tri(tri)) => s.meets.starting = tri,
+            (Field::MeetsLevel, Value::Tri(tri)) => s.meets.level = tri,
             (Field::LevelStarts, Value::Letter(letter)) => s.level.starts = letter,
             (Field::LevelCurse, Value::Letter(letter)) => s.level.curse = letter,
             // A value of another kind than the field holds: nothing to give it.
@@ -552,7 +571,10 @@ impl App {
             .map(|tick| Pick { label: tick.label(), mark: Mark::Tick(self.scoped().asks(tick)) })
             .collect();
         if let Some((labels, on)) = self.value(field).radio() {
-            let radio = |(n, label)| Pick { label, mark: Mark::Radio(n == on) };
+            // Where this view's search begins.
+            let begins = Value::of(&self.default_search(self.scope), field).radio().map(|(_, on)| on);
+            let radio =
+                |(n, label)| Pick { label, mark: Mark::Radio { on: n == on, default: Some(n) == begins } };
             picks.extend(labels.into_iter().enumerate().map(radio));
         }
         picks

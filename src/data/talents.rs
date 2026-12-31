@@ -155,10 +155,15 @@ impl Talents {
         self.picks.get(row).copied().flatten() == Some(pick)
     }
 
+    /// Each row's pick, in the rows' order: `None` for a row with nothing picked.
+    pub(crate) fn picks(&self) -> impl Iterator<Item = Option<Talent>> + '_ {
+        let of = |(row, pick): (&&[Talent], &Option<u8>)| row.get(usize::from((*pick)?)).copied();
+        TALENTS.iter().zip(&self.picks).map(of)
+    }
+
     /// The talents picked, in the rows' order.
     pub(crate) fn picked(&self) -> impl Iterator<Item = Talent> + '_ {
-        let of = |(row, pick): (&&[Talent], &Option<u8>)| row.get(usize::from((*pick)?)).copied();
-        TALENTS.iter().zip(&self.picks).filter_map(of)
+        self.picks().flatten()
     }
 
     /// What the picks add to a card, as the game adds it up.

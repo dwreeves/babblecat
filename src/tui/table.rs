@@ -4,13 +4,12 @@
 use super::partners::{Fit, PartnerData, Status};
 use super::theme::{self, accent, dim, kind_color, lacking, marks, pct, styled};
 use crate::data::{Boost, Db, LetterCounts, UnitId};
-use crate::level::Level;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Row, Table};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The one table of words. The word list, the bonus box and the bonus modal
 /// all draw through this, so a column or style change lands in all three.
@@ -26,9 +25,9 @@ pub(super) struct WordTable<'a> {
     pub(super) need: Option<LetterCounts>,
     /// Adds the Bonus column: a star for a word with a bonus with something used.
     pub(super) built_fits: Option<&'a HashMap<UnitId, Vec<Fit>>>,
-    /// When the rows are a loadout: the level, to strike out the buildings
-    /// it won't let start.
-    pub(super) level: Option<&'a Level>,
+    /// The words the level in play bars, struck out: from starting, in a
+    /// loadout; from being played, in a list that shows those too.
+    pub(super) barred: Option<&'a HashSet<UnitId>>,
     /// When the rows are there to pick from: what has been picked, to tick it.
     pub(super) held: Option<&'a [UnitId]>,
     /// When the table fills a modal: the modal's frame, where its arrows then go.
@@ -131,7 +130,7 @@ impl<'a> WordTable<'a> {
             partners: None,
             need: None,
             built_fits: None,
-            level: None,
+            barred: None,
             held: None,
             frame: None,
             boost: Boost::default(),
@@ -220,7 +219,7 @@ impl<'a> WordTable<'a> {
                     Cell::from(if held { "\u{2713}" } else { "" })
                 }
                 Col::Word => {
-                    let barred = self.level.is_some_and(|level| !level.starters.allow(&u.word));
+                    let barred = self.barred.is_some_and(|barred| barred.contains(&id));
                     let word = spelled(&u.word, rack);
                     // Struck out as far as the word goes, not the cell.
                     let style = if barred { theme::barred() } else { Style::new() };
@@ -236,10 +235,10 @@ impl<'a> WordTable<'a> {
                     Cell::from(format!("{:>5}", self.partners.map_or_default(|d| pct(d.fraction(id)))))
                 }
                 Col::Status => match status {
-                    Some(Status::Built) => Cell::from("built").style(accent()),
-                    Some(Status::Playable) => Cell::from("playable"),
-                    Some(Status::Restricted) => Cell::from("restricted").style(theme::error()),
-                    _ => Cell::from("unplayable"),
+                    Some(Status::Built) => Cell::from("Built").style(accent()),
+                    Some(Status::Playable) => Cell::from("Playable"),
+                    Some(Status::Restricted) => Cell::from("Restricted").style(theme::error()),
+                    _ => Cell::from("Unplayable"),
                 },
                 Col::Need => {
                     let lacks = match (&self.need, status) {

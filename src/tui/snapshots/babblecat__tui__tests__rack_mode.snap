@@ -8,8 +8,8 @@ expression: shown
 ┌ Pattern ─────────────┐┌ Condition ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │                      ││                                                                                                                            │
 └──────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- Level: none
- Kind: all   Sort: total points   Search: none   Matches: 2
+ Level: (not set)
+ Sort: Total points   Search: (all)   Matches: 2
  Used (0):
 ┌ Rack splits ───────────────────────────────────────────────────────────────┐┌ Details ─────────────────────────────────────────────────────────────┐
 │  Words            Pts Twr Hrv Mod Left   Stats                             ││3 words   Points: 21   Left: X                                        │
@@ -22,19 +22,19 @@ expression: shown
 │                                                                            ││INTERVAL: 3.2s                                                        │
 │                                                                            ││RANGE:    3                                                           │
 │                                                                            ││SPECIAL:  Multi-Harvest 1.54                                          │
-│                                                                            ││♥ favorite  ● unlocked  ⭑ mastered                                    │
-│                                                                            ││SEMANTIC BONUSES: FRY (+50%), NEW (+50%)                              │
+│                                                                            ││♥ Favorite  ● Unlocked  ⭑ Mastered                                    │
+│                                                                            ││SEMANTIC BONUSES: FRY → SOUP (+50%), NEW → SOUP (+50%)                │
 │                                                                            ││ Build   Lock                                                         │
 │                                                                            ││                                                                      │
 │                                                                            ││FRY (mod)                                                             │
 │                                                                            ││+19 Dmg                                                               │
-│                                                                            ││♥ favorite  · known                                                   │
-│                                                                            ││SEMANTIC BONUSES: SOUP (+50%)                                         │
+│                                                                            ││♥ Favorite  · Known                                                   │
+│                                                                            ││SEMANTIC BONUSES: FRY → SOUP (+50%)                                   │
 │                                                                            ││ Build   Lock                                                         │
 │                                                                            ││                                                                      │
 │                                                                            ││NEW (mod)                                                             │
 │                                                                            ││+.2 Atk Spd                                                           │
-│                                                                            ││· known                                                               │
-│                                                                            ││SEMANTIC BONUSES: SOUP (+50%)                                         │
+│                                                                            ││· Known                                                               │
+│                                                                            ││SEMANTIC BONUSES: NEW → SOUP (+50%)                                   │
 └────────────────────────────────────────────────────────────────────────────┘└───────────────────────────────── ▼ ──────────────────────────────────┘
-                           Enter build   ^S word mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit
+                           Enter Build   ^S Word mode   ^L Level   ^R Search   ^D Loadout   ^O Options   ^G Help   ^Q Quit

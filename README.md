@@ -53,3 +53,11 @@ Even though I have taken up to reading books these days, I still find it surpris
 using this tool has really illustrated that I have a hard time finding even somewhat common words above 6 letters.
 
 It would be really cool I had a practice mode that not only let me practice anagrams, but also told me specifically what prefixes, suffixes, etc. I am missing.
+
+## Credits
+
+This code base was built/slopped by Daniel Reeves with Claude Code.
+
+Favicon for web page used with CC Attribution License: https://www.svgrepo.com/svg/525263/cat
+
+Towers of Babble is a copyright of Everybody House Games, LLC. This project is unaffiliated with Everybody House Games, LLC.

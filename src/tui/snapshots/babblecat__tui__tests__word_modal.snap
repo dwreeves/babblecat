@@ -5,11 +5,11 @@ expression: shown
 ┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐┌───┐
 │ S ││ O ││ U ││ P ││ N ││ E ││ W ││ F ││ R ││ Y │
 └───┌ NEW ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-┌ Of│ Details   Semantic Bonuses   Rack splits   Level                                                                                           │───┐
+┌ Of│ Details   Semantic Bonuses   Rack splits                                                                                                   │───┐
 │   │ NEW (mod)                                                                                        ┌ Semantic Bonuses ↗ ────────────────────┐│   │
 └───│ +.2 Atk Spd                                                                                      │Word          Bonus Stats               ││───┘
- Lev│ · known                                                                                          │SOUP  HRV ♥●⭑  +50% ore, HARVEST 1 (-1),││
- Kin│                                                                                                  │FIRE  TWR      +50% DMG 21, Burn Aura 3 ││
+ Lev│ · Known                                                                                          │SOUP  HRV ♥●⭑  +50% ore, HARVEST 1 (-1),││
+ Sor│                                                                                                  │FIRE  TWR      +50% DMG 21, Burn Aura 3 ││
  Use│                                                                                                  │STONE TWR  ●⭒  +50% HP 180, ARMOR 4, ATK││
 ┌ Wo│                                                                                                  │                                        ││───┐
 │Wor│                                                                                                  │                                        ││   │
@@ -37,4 +37,4 @@ expression: shown
 │   │  Back ←   Forward →   Search ^R   Close Esc                                                                                                │   │
 │   └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘   │
 └────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
-                           Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit
+                           Enter Build   ^S Rack mode   ^L Level   ^R Search   ^D Loadout   ^O Options   ^G Help   ^Q Quit

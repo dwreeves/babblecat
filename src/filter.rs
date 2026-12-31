@@ -2,7 +2,7 @@
 //! These only describe a search; `store` turns them into SQL.
 
 use crate::data::{Kind, LetterCounts};
-use crate::level::{Faction, Mod, Tier};
+use crate::level::{Faction, Mod, Starters, Tier};
 use crate::split::SplitSearch;
 #[cfg(feature = "native")]
 use clap::ValueEnum;
@@ -141,9 +141,9 @@ impl Choice for Tri {
 
     fn label(self) -> &'static str {
         match self {
-            Tri::Any => "any",
-            Tri::Yes => "yes",
-            Tri::No => "no",
+            Tri::Any => "Any",
+            Tri::Yes => "Yes",
+            Tri::No => "No",
         }
     }
 }
@@ -163,9 +163,17 @@ pub(crate) enum Tick {
 impl Tick {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Tick::Kind(kind) => kind.name(),
-            Tick::Harvests(resource) => resource.name(),
-            Tick::Status(status) => status.name(),
+            Tick::Kind(WordKind::Tower) => "Tower",
+            Tick::Kind(WordKind::Harvester) => "Harvester",
+            Tick::Kind(WordKind::Mod) => "Mod",
+            Tick::Harvests(Resource::Wood) => "Wood",
+            Tick::Harvests(Resource::Ore) => "Ore",
+            Tick::Harvests(Resource::Crystal) => "Crystal",
+            Tick::Status(Status::Known) => "Known",
+            Tick::Status(Status::Unlocked) => "Unlocked",
+            Tick::Status(Status::Favorite) => "Favorite",
+            Tick::Status(Status::Mastered) => "Mastered",
+            Tick::Status(Status::Partial) => "Partially mastered",
             Tick::Tier(tier) => tier.name(),
             Tick::Faction(faction) => faction.name(),
         }
@@ -210,9 +218,9 @@ impl Choice for Edge {
 
     fn label(self) -> &'static str {
         match self {
-            Edge::Any => "any",
-            Edge::Vowel => "vowel",
-            Edge::Consonant => "consonant",
+            Edge::Any => "Any",
+            Edge::Vowel => "Vowel",
+            Edge::Consonant => "Consonant",
         }
     }
 }
@@ -233,9 +241,9 @@ impl Choice for Double {
 
     fn label(self) -> &'static str {
         match self {
-            Double::Any => "any",
-            Double::Require => "required",
-            Double::Forbid => "forbidden",
+            Double::Any => "Any",
+            Double::Require => "Required",
+            Double::Forbid => "Forbidden",
         }
     }
 }
@@ -294,10 +302,10 @@ impl Rules {
             Double::Any => {}
         }
         if self.start != Edge::Any {
-            parts.push(format!("starts with {}", self.start.label()));
+            parts.push(format!("starts with {}", self.start.label().to_lowercase()));
         }
         if self.end != Edge::Any {
-            parts.push(format!("ends with {}", self.end.label()));
+            parts.push(format!("ends with {}", self.end.label().to_lowercase()));
         }
         if let Some(c) = self.required {
             parts.push(format!("includes {}", (c as char).to_ascii_uppercase()));
@@ -345,6 +353,28 @@ impl LevelSearch {
     }
 }
 
+/// Whether a word must meet what the level in play asks of words, each of
+/// its two sets of restrictions on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Meets {
+    /// What the level asks of the buildings brought into it.
+    pub(crate) starting: Tri,
+    /// What it asks of the words played in it.
+    pub(crate) level: Tri,
+}
+
+impl Meets {
+    /// Either way, for both.
+    pub(crate) const ANY: Meets = Meets { starting: Tri::Any, level: Tri::Any };
+}
+
+/// A word list is of what can be played: whether it could have started is no matter.
+impl Default for Meets {
+    fn default() -> Meets {
+        Meets { level: Tri::Yes, ..Meets::ANY }
+    }
+}
+
 /// The advanced search: everything a level rule can ask for, and more.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Search {
@@ -377,17 +407,12 @@ pub(crate) struct Search {
     /// Stats the word must have, by column name.
     pub(crate) stats: Vec<String>,
     pub(crate) level: LevelSearch,
+    pub(crate) meets: Meets,
     /// What a split of the rack must be as a whole. Only a list of splits asks it.
     pub(crate) split: SplitSearch,
 }
 
 impl Search {
-    /// The kinds asked for, as the `kind` column spells them.
-    pub(crate) fn kind_names(&self) -> Vec<String> {
-        let shown = self.kinds.iter().map(|k| k.name().to_string());
-        shown.chain(self.kinds_not.iter().map(|k| format!("not {}", k.name()))).collect()
-    }
-
     /// What the search asks of a tick box.
     pub(crate) fn asks(&self, tick: Tick) -> Tri {
         let must = match tick {
@@ -491,6 +516,16 @@ impl Search {
         if level > 0 {
             parts.push(format!("{level} level mod{}", if level == 1 { "" } else { "s" }));
         }
+        match self.meets.starting {
+            Tri::Any => {}
+            Tri::Yes => parts.push("can start".into()),
+            Tri::No => parts.push("can't start".into()),
+        }
+        match self.meets.level {
+            Tri::Any => parts.push("restricted too".into()),
+            Tri::Yes => {}
+            Tri::No => parts.push("restricted only".into()),
+        }
         parts
     }
 }
@@ -518,6 +553,8 @@ pub(crate) struct Filter {
     pub(crate) condition: String,
     /// The level's word rules.
     pub(crate) rules: Rules,
+    /// What the level asks of the buildings brought into it.
+    pub(crate) starters: Starters,
     /// The player's own criteria, on top of the level's.
     pub(crate) search: Search,
     /// First letters towers may no longer start with (level rule).
@@ -546,11 +583,11 @@ pub(crate) enum Sort {
 impl Sort {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Sort::Rating => "rating",
-            Sort::Stat => "stat value",
-            Sort::Points => "points",
-            Sort::Length => "length",
-            Sort::Alpha => "a-z",
+            Sort::Rating => "Rating",
+            Sort::Stat => "Stat value",
+            Sort::Points => "Points",
+            Sort::Length => "Length",
+            Sort::Alpha => "A-Z",
         }
     }
 }

@@ -21,6 +21,7 @@
 
 use crate::data::{Body, Db, Unit, UnitId};
 use crate::filter::{Double, Edge, Filter, LevelSearch, Rules, Search, Sort, Status, Tri, WordKind};
+use crate::level::Starters;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -379,26 +380,39 @@ impl Conditions {
         }
     }
 
-    /// Everything a filter asks for.
-    fn filter(f: &Filter) -> Conditions {
+    /// What the level asks of the buildings brought into it, word by word:
+    /// `Starters::allow`, in SQL.
+    fn starters(s: &Starters) -> Conditions {
         let mut c = Conditions::default();
-        // The level's rules and the player's both apply; the longer minimum covers the other.
-        c.min_len(f.rules.min_len.max(f.search.rules.min_len));
+        if s.same_ends {
+            c.push("left(word, 1) = right(word, 1)");
+        }
+        if s.start_vowel {
+            c.push("first_edge = 1");
+        }
+        if let Some(letter) = s.first_letter {
+            c.push(format!("left(word, 1) = '{}'", char::from(letter.to_ascii_lowercase())));
+        }
+        if s.max_len > 0 {
+            c.push(format!("len <= {}", s.max_len));
+        }
+        if s.double_letter {
+            c.push("adjacent_double");
+        }
+        if s.unique_letters {
+            c.push("doubled = 0");
+        }
+        c
+    }
+
+    /// What the level in play asks of the words played in it: its word rules,
+    /// and its rules between a new word and those already built.
+    fn level_in_play(f: &Filter) -> Conditions {
+        let mut c = Conditions::default();
+        if f.rules.min_len != Rules::default().min_len {
+            c.min_len(f.rules.min_len);
+        }
         c.rules(&f.rules);
-        c.rules(&f.search.rules);
-        c.search(&f.search);
-        if let Some(kind) = f.kind {
-            c.push(format!("kind = {}", literal(kind.name())));
-        }
-        c.rack(f);
-        // Any one of the patterns will do.
-        let globs: Vec<&str> = f.glob.split([',', ' ']).filter(|glob| !glob.is_empty()).collect();
-        if !globs.is_empty() {
-            let clause =
-                |glob: &&str| if glob.contains(['*', '?']) { "word GLOB ?" } else { "contains(word, ?)" };
-            c.push(format!("({})", globs.iter().map(clause).collect::<Vec<_>>().join(" OR ")));
-            c.params.extend(globs.iter().map(ToString::to_string));
-        }
         if !f.taken_tower_initials.is_empty() {
             let initials = f.taken_tower_initials.iter().filter(|c| c.is_ascii_lowercase());
             c.kind_not_in(
@@ -411,6 +425,41 @@ impl Conditions {
             if !lens.is_empty() {
                 c.kind_not_in(kind, "len", lens.iter().map(usize::to_string));
             }
+        }
+        c
+    }
+
+    /// Asks that a word meet a set of restrictions, or that it not meet them.
+    /// None of these binds a value.
+    fn meets(&mut self, asked: Tri, restrictions: Conditions) {
+        match asked {
+            Tri::Any => {}
+            Tri::Yes => self.clauses.extend(restrictions.clauses),
+            // With nothing asked, every word meets it.
+            Tri::No if restrictions.clauses.is_empty() => self.push("FALSE"),
+            Tri::No => self.push(format!("NOT ({})", restrictions.clauses.join(" AND "))),
+        }
+    }
+
+    /// Everything a filter asks for.
+    fn filter(f: &Filter) -> Conditions {
+        let mut c = Conditions::default();
+        c.min_len(f.search.rules.min_len);
+        c.rules(&f.search.rules);
+        c.search(&f.search);
+        c.meets(f.search.meets.level, Conditions::level_in_play(f));
+        c.meets(f.search.meets.starting, Conditions::starters(&f.starters));
+        if let Some(kind) = f.kind {
+            c.push(format!("kind = {}", literal(kind.name())));
+        }
+        c.rack(f);
+        // Any one of the patterns will do.
+        let globs: Vec<&str> = f.glob.split([',', ' ']).filter(|glob| !glob.is_empty()).collect();
+        if !globs.is_empty() {
+            let clause =
+                |glob: &&str| if glob.contains(['*', '?']) { "word GLOB ?" } else { "contains(word, ?)" };
+            c.push(format!("({})", globs.iter().map(clause).collect::<Vec<_>>().join(" OR ")));
+            c.params.extend(globs.iter().map(ToString::to_string));
         }
         // The player's own SQL. Parenthesized so it stays one condition.
         if !f.condition.trim().is_empty() {
@@ -933,6 +982,46 @@ mod tests {
             ..Filter::default()
         };
         assert_eq!(found(&taken, Sort::Alpha), ["fare", "farm", "fine"]);
+    }
+
+    /// A search asks whether a word meets what the level asks of words, or of
+    /// the buildings brought in: either set, met or not, or no matter.
+    #[test]
+    fn meeting_the_level() {
+        use crate::filter::Meets;
+        use crate::level::Starters;
+        let db = fixture();
+        let all = found(&Filter::default(), Sort::Alpha);
+        let rules = Rules { end: Edge::Vowel, ..Rules::default() };
+        let asked = |meets: Meets, starters: Starters| {
+            let search = Search { meets, ..Search::default() };
+            found(&Filter { rules: rules.clone(), starters, search, ..Filter::default() }, Sort::Alpha)
+        };
+        // The words it lets be played, those it doesn't, and both.
+        let plain = Starters::default();
+        let yes = asked(Meets::default(), plain);
+        let no = asked(Meets { level: Tri::No, ..Meets::ANY }, plain);
+        assert!(!yes.is_empty() && !no.is_empty() && yes.iter().all(|word| !no.contains(word)));
+        assert_eq!((yes.len() + no.len(), asked(Meets::ANY, plain)), (all.len(), all.clone()));
+        // Starting is asked the same way, and as `Starters::allow` answers it.
+        let each = [
+            Starters { same_ends: true, ..plain },
+            Starters { start_vowel: true, ..plain },
+            Starters { double_letter: true, ..plain },
+            Starters { max_len: 6, ..plain },
+            Starters { unique_letters: true, ..plain },
+            Starters { first_letter: Some(b'F'), ..plain },
+            Starters { max_len: 6, unique_letters: true, ..plain },
+        ];
+        for starters in each {
+            let allowed: Vec<String> = all.iter().filter(|word| starters.allow(word)).cloned().collect();
+            let barred: Vec<String> = all.iter().filter(|word| !starters.allow(word)).cloned().collect();
+            assert!(db.len() > allowed.len(), "{starters:?} bars nothing");
+            assert_eq!(asked(Meets { starting: Tri::Yes, ..Meets::ANY }, starters), allowed, "{starters:?}");
+            assert_eq!(asked(Meets { starting: Tri::No, ..Meets::ANY }, starters), barred, "{starters:?}");
+        }
+        // A level that asks nothing is met by every word.
+        assert!(asked(Meets { starting: Tri::No, ..Meets::ANY }, plain).is_empty());
     }
 
     /// A side quest's letters: so many of them, each so many times, or one twice in a row.

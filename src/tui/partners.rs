@@ -3,7 +3,7 @@
 use super::App;
 use super::index::Fractions;
 use crate::data::UnitId;
-use crate::filter::{Filter, Rules, Search, Sort};
+use crate::filter::{Filter, Rules, Search, Sort, Tri};
 use crate::semantic::keep_best;
 use crate::store::PartnerKey;
 use anyhow::Result;
@@ -197,7 +197,13 @@ impl App {
         let lets: Option<HashSet<UnitId>> = if *wanted == Search::default() {
             None
         } else {
-            let asked = Filter { search: wanted.clone(), ..Filter::default() };
+            // The level's rules are the Status column's to tell.
+            let mut asked = Filter {
+                search: wanted.clone(),
+                starters: self.level.as_ref().map_or_default(|level| level.starters),
+                ..Filter::default()
+            };
+            asked.search.meets.level = Tri::Any;
             Some(search(&asked)?.into_iter().collect())
         };
         let let_through = |id: &UnitId| lets.as_ref().is_none_or(|lets| lets.contains(id));

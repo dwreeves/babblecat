@@ -7,12 +7,12 @@ use super::layout::cells;
 use super::theme::{self, dim, kind_color};
 use super::{Action, App};
 use crate::data::{Unit, UnitId};
-use crate::level::Level;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
+use std::collections::HashSet;
 
 /// A tile's box: wide enough for the longest name the game has, and tall
 /// enough for a letter's four rows over the name.
@@ -76,8 +76,8 @@ pub(super) struct Tiles<'a> {
     /// How many tiles there are in all: those past the words are empty boxes.
     pub(super) slots: usize,
     pub(super) selected: usize,
-    /// The level, to strike out the buildings it won't let start.
-    pub(super) level: Option<&'a Level>,
+    /// The buildings the level won't let start, struck out.
+    pub(super) barred: Option<&'a HashSet<UnitId>>,
 }
 
 impl Tiles<'_> {
@@ -91,7 +91,7 @@ impl Tiles<'_> {
         let unit = app.unit(id);
         let letter = Rect { height: inner.height.saturating_sub(1).min(4), ..inner };
         f.render_widget(Paragraph::new(face(unit)).alignment(Alignment::Center), letter);
-        let barred = self.level.is_some_and(|level| !level.starters.allow(&unit.word));
+        let barred = self.barred.is_some_and(|barred| barred.contains(&id));
         let name = if barred { theme::barred() } else { Style::new() };
         let name = if on { name } else { name.add_modifier(Modifier::DIM) };
         let under = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner }.intersection(inner);

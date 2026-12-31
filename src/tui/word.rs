@@ -25,7 +25,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Block, Paragraph};
 
 /// How many things the modal remembers having shown.
 const HISTORY: usize = 100;
@@ -174,7 +174,7 @@ impl WordModal {
     }
 
     /// The tab of the word showing.
-    fn tab(&self) -> Option<Tab> {
+    pub(super) fn tab(&self) -> Option<Tab> {
         match self.shown() {
             Some(Shown::Word(_, tab)) => Some(*tab),
             _ => None,
@@ -235,8 +235,23 @@ impl App {
         }
     }
 
+    /// Whether a word makes a level: only then does it have one to show or load.
+    pub(super) fn makes_level(&self, unit: UnitId) -> bool {
+        self.db.level_problem(&self.unit(unit).word).is_none()
+    }
+
+    /// The tabs a word has.
+    fn word_tabs(&self, unit: UnitId) -> Vec<Tab> {
+        let level = self.makes_level(unit);
+        Tab::ALL.into_iter().filter(|tab| level || *tab != Tab::Level).collect()
+    }
+
     /// Turns the word showing to another of its tabs. It is the same place been.
     pub(super) fn turn(&mut self, tab: Tab) {
+        let Some(&Shown::Word(unit, _)) = self.word.as_ref().and_then(WordModal::shown) else { return };
+        if !self.word_tabs(unit).contains(&tab) {
+            return;
+        }
         let entry = self.word.as_mut().and_then(|word| word.history.get_mut(word.at));
         let Some(Entry { item: Shown::Word(_, shown), detail, cursor, .. }) = entry else { return };
         if *shown != tab {
@@ -325,13 +340,15 @@ impl App {
             KeyCode::Right => return self.perform(Action::History(Step::Forward)),
             _ => {}
         }
-        let Some(word) = &mut self.word else { return };
-        if let (KeyCode::Tab | KeyCode::BackTab, Some(tab)) = (code, word.tab()) {
-            let at = Tab::ALL.iter().position(|of| *of == tab).unwrap_or(0);
+        let Some(word) = &self.word else { return };
+        if let (KeyCode::Tab | KeyCode::BackTab, Some(&Shown::Word(unit, tab))) = (code, word.shown()) {
+            let tabs = self.word_tabs(unit);
+            let at = tabs.iter().position(|of| *of == tab).unwrap_or(0);
             // Round and round.
-            let to = (at + if code == KeyCode::Tab { 1 } else { Tab::ALL.len() - 1 }) % Tab::ALL.len();
-            return self.perform(Action::WordTab(Tab::ALL.get(to).copied().unwrap_or(tab)));
+            let to = (at + if code == KeyCode::Tab { 1 } else { tabs.len() - 1 }) % tabs.len();
+            return self.perform(Action::WordTab(tabs.get(to).copied().unwrap_or(tab)));
         }
+        let Some(word) = &mut self.word else { return };
         if let (KeyCode::Enter, Some(&Shown::Word(unit, Tab::Level))) = (code, word.shown()) {
             return self.perform(Action::LevelOf(unit));
         }
@@ -377,7 +394,11 @@ impl App {
         let padded = |area: Rect| Rect { x: area.x + 1, width: area.width.saturating_sub(2), ..area };
         let (detail, more) = match shown {
             Shown::Word(unit, tab) => {
-                let tabs = Tab::ALL.map(|of| (of.name(), of == tab, Action::WordTab(of)));
+                let tabs: Vec<_> = self
+                    .word_tabs(unit)
+                    .into_iter()
+                    .map(|of| (of.name(), of == tab, Action::WordTab(of)))
+                    .collect();
                 self.tabs(f, body, &tabs);
                 let body = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
                 match tab {
@@ -448,11 +469,6 @@ impl App {
     fn draw_word_level(&mut self, f: &mut Frame, area: Rect, unit: UnitId, offset: usize) -> (usize, bool) {
         self.scrolls.add(area, Pane::WordDetail);
         let word = self.unit(unit).word.clone();
-        if let Some(problem) = self.db.level_problem(&word) {
-            let text = Paragraph::new(problem).style(theme::error()).wrap(Wrap { trim: true });
-            f.render_widget(text, area);
-            return (0, false);
-        }
         let preview = LevelPreview::new(&Level::of(&word), None, area.width);
         // The last rows are the button's.
         let page = Rect { height: area.height.saturating_sub(2), ..area };

@@ -6,7 +6,6 @@ use super::search::{self, FIELDS, Field, SEARCH_ROWS};
 use super::word::TableKind;
 use super::{Action, App, Ask, Focus, OPTIONS, Pane, Popup, SORTS, Scope, Step, loadout};
 use crate::data::{Communal, LOADOUT_MAX, Talents};
-use crate::filter::Search;
 use crate::split::SplitSort;
 use crate::term::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
@@ -234,7 +233,7 @@ impl App {
                 self.copied = to_clipboard(&sql).is_ok().then_some(sql);
             }
             Action::SearchReset => {
-                *self.scoped_mut() = Search::default();
+                *self.scoped_mut() = self.default_search(self.scope);
                 self.search_changed();
             }
             Action::LevelLoad => {

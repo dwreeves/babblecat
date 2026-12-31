@@ -8,7 +8,7 @@ use super::theme::{
     self, ORANGE, accent, changed, dim, goal_line, kind_color, marks_line, pane, pct, styled, typing,
 };
 use super::{Action, App, Focus, Pane, Popup, Typed};
-use crate::data::{Counterpart, LOADOUT_MAX, LetterCounts, UnitId};
+use crate::data::{Counterpart, LOADOUT_MAX, LetterCounts, UnitId, capitalized};
 use crate::level::Level;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -142,19 +142,19 @@ impl App {
         self.scrolls.clear();
         // The keys most used; Help has the rest.
         // The same width either way, so the line of keys never shifts.
-        let mode = if self.split.on { "word mode" } else { "rack mode" };
+        let mode = if self.split.on { "Word mode" } else { "Rack mode" };
         let mut keys = vec![
-            Button::new("build", "Enter", Action::Build),
+            Button::new("Build", "Enter", Action::Build),
             Button::new(mode, "^S", Action::ToggleSplit),
-            Button::new("level", "^L", Action::Open(Popup::Level)),
-            Button::new("search", "^R", Action::Open(Popup::Search)),
-            Button::new("loadout", "^D", Action::Open(Popup::Loadout)),
-            Button::new("options", "^O", Action::Open(Popup::Options)),
-            Button::new("help", "^G", Action::Open(Popup::Help)),
+            Button::new("Level", "^L", Action::Open(Popup::Level)),
+            Button::new("Search", "^R", Action::Open(Popup::Search)),
+            Button::new("Loadout", "^D", Action::Open(Popup::Loadout)),
+            Button::new("Options", "^O", Action::Open(Popup::Options)),
+            Button::new("Help", "^G", Action::Open(Popup::Help)),
         ];
         // A page has nothing to quit to.
         if cfg!(feature = "native") {
-            keys.push(Button::new("quit", "^Q", Action::Quit));
+            keys.push(Button::new("Quit", "^Q", Action::Quit));
         }
         // Too narrow for two panes side by side: a phone held upright, say.
         let narrow = f.area().width < NARROW;
@@ -357,7 +357,7 @@ impl App {
         self.hits.add(area, Action::Open(Popup::Level));
         let mut spans = vec![Span::styled(" Level: ", dim())];
         match &self.level {
-            None => spans.push(Span::raw("none")),
+            None => spans.push(Span::raw("(not set)")),
             Some(l) => {
                 spans.push(Span::styled(l.word.clone(), changed()));
                 spans.push(Span::raw(format!(" ({})", l.difficulty)));
@@ -369,17 +369,11 @@ impl App {
     fn draw_status(&mut self, f: &mut Frame, area: Rect) {
         let mut spans = Vec::new();
         spans.extend([
-            Span::styled(" Kind: ", dim()),
-            Span::raw(if self.search.kind_names().is_empty() {
-                "all".to_string()
-            } else {
-                self.search.kind_names().join(", ")
-            }),
-            Span::styled("   Sort: ", dim()),
+            Span::styled(" Sort: ", dim()),
             Span::raw(if self.split.on { self.split.sort.label() } else { self.sort.label() }),
             Span::styled("   Search: ", dim()),
             match self.search_summary() {
-                None => Span::raw("none"),
+                None => Span::raw("(all)"),
                 Some(summary) => Span::styled(summary, changed()),
             },
             Span::styled("   Matches: ", dim()),
@@ -389,9 +383,9 @@ impl App {
                 self.list.total.to_string()
             }),
         ]);
-        // Kind, Sort and Search each open their modal.
+        // Sort and Search each open their modal.
         let mut x = area.x;
-        for (pair, popup) in spans.chunks(2).zip([Popup::Search, Popup::View, Popup::Search]) {
+        for (pair, popup) in spans.chunks(2).zip([Popup::View, Popup::Search]) {
             let w = cells(pair.iter().map(Span::width).sum());
             self.hits.add(Rect::new(x, area.y, w, 1).intersection(area), Action::Open(popup));
             x += w;
@@ -421,20 +415,20 @@ impl App {
         let mut parts =
             if self.over_splits(super::Scope::Main) { self.search.split.parts() } else { Vec::new() };
         parts.extend(self.search.parts());
-        (!parts.is_empty()).then(|| parts.join(", "))
+        (!parts.is_empty()).then(|| capitalized(&parts.join(", ")))
     }
 
     /// The loadout in a line; struck out, the buildings `level` won't let start.
     pub(super) fn loadout_spans(&self, level: Option<&Level>) -> Vec<Span<'static>> {
         let count = self.built.loadout.len();
         let mut spans = vec![Span::styled(format!(" Loadout ({count}/{LOADOUT_MAX}): "), dim())];
-        for &id in &self.built.loadout {
+        let left = self.left_behind(level);
+        let held = self.built.loadout.iter().map(|&id| {
             let u = self.unit(id);
-            let barred = level.is_some_and(|level| !level.starters.allow(&u.word));
-            let style = if barred { theme::barred() } else { Style::new() };
-            spans.push(Span::styled(u.word.to_uppercase(), style.fg(kind_color(u.kind()))));
-            spans.push(Span::raw("  "));
-        }
+            let style = if left.contains(&id) { theme::barred() } else { Style::new() };
+            Some(Span::styled(u.word.to_uppercase(), style.fg(kind_color(u.kind()))))
+        });
+        spans.extend(theme::slots(held.chain(std::iter::repeat_n(None, LOADOUT_MAX - count))));
         spans
     }
 
@@ -442,13 +436,10 @@ impl App {
     pub(super) fn talent_spans(&self) -> Vec<Span<'static>> {
         let mut spans = vec![Span::styled(" Talents: ", dim())];
         let style = if self.talents_on { Style::new() } else { dim() };
-        spans.extend(
-            self.talents.picked().flat_map(|talent| [Span::styled(talent.name, style), Span::raw("  ")]),
-        );
-        if spans.len() == 1 {
-            spans.push(Span::styled("none", dim()));
-        } else if !self.talents_on {
-            spans.push(Span::styled("off", dim()));
+        let picks = self.talents.picks().map(|pick| pick.map(|talent| Span::styled(talent.name, style)));
+        spans.extend(theme::slots(picks));
+        if !self.talents_on && self.talents.picked().next().is_some() {
+            spans.push(Span::styled(" Off", dim()));
         }
         spans
     }
@@ -476,6 +467,7 @@ impl App {
             selected: Some(self.list.selected),
             need: self.rack().filter(|_| self.allowance() > 0),
             built_fits: (!self.built.best.is_empty()).then_some(&self.built.fits),
+            barred: Some(&self.list.barred),
             boost: self.boost(),
             ..WordTable::new(&self.list.ids)
         };
@@ -507,7 +499,8 @@ impl App {
         self.detail.offset = offset;
         f.render_widget(block, area);
         theme::scroll_marks(f, area, offset > 0, more);
-        self.buttons(f, below, &[Button::new("Level", "", Action::LevelOf(id))]);
+        let level = self.makes_level(id).then(|| Button::new("Level", "", Action::LevelOf(id)));
+        self.buttons(f, below, level.as_slice());
         // The word itself opens its modal.
         if offset == 0 {
             let width = cells(self.unit(id).word.len());
@@ -591,13 +584,21 @@ impl App {
                 if n > 0 {
                     spans.push(Span::raw(", "));
                 }
-                let text = format!("{} ({})", self.unit(fit.partner).word.to_uppercase(), pct(fit.fraction));
+                let text = self.bonus_text(id, fit.partner, fit.fraction);
                 spans.push(Span::styled(text, accent()));
             }
             lines.push(Line::default());
             lines.push(Line::from(spans));
         }
         lines
+    }
+
+    /// A semantic bonus between two words, as it is written everywhere: the
+    /// mod, then the building it is put on, whichever of them is being described.
+    pub(super) fn bonus_text(&self, one: UnitId, other: UnitId, fraction: f32) -> String {
+        let (modifier, building) = if self.unit(one).kind().is_mod() { (one, other) } else { (other, one) };
+        let name = |id: UnitId| self.unit(id).word.to_uppercase();
+        format!("{} \u{2192} {} ({})", name(modifier), name(building), pct(fraction))
     }
 
     /// Draws a word's details, `text`, in `inner` from row `offset` of them.

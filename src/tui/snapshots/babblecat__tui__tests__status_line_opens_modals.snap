@@ -8,33 +8,33 @@ expression: screen(&mut app)
 ┌ Off by ─┐┌ Pattern ──────│                                                                                              │──────────────────────────┐
 │         ││               │   Type the letters on your rack. The list shows the words they spell, best first.            │                          │
 └─────────┘└───────────────│                                                                                              │──────────────────────────┘
- Level: none               │ Boxes                                                                                        │
- Kind: all   Sort: rating  │   Rack              your letters; empty lists every word                                     │
- Used (0):                 │   Off by            letters a word may be short of, shown in yellow                          │
-┌ Words ───────────────────│   Pattern           letters the word must have                                               │──────────────────────────┐
-│Word                     P│   Condition         a rule of your own                                                       │          ██████████      │
+ Level: (not set)          │ Boxes                                                                                        │
+ Sort: Rating   Search: (al│   Rack              Your letters; empty lists every word                                     │
+ Used (0):                 │   Off by            Letters a word may be short of, shown in yellow                          │
+┌ Words ───────────────────│   Pattern           Letters the word must have                                               │──────────────────────────┐
+│Word                     P│   Condition         A rule of your own                                                       │          ██████████      │
 │DRILLABILITIES   TWR      │                                                                                              │        ▓▓▓▓████▓▓████    │
 │BANANA           TWR      │ Numbers                                                                                      │          ▓▓████▓▓▓▓████  │
-│FARM             HRV      │   Orange            better than the standard building                                        │          ▓▓████  ▓▓████  │
-│RETAIN           MOD      │   Red               worse                                                                    │          ▓▓████  ▓▓████  │
-│RETINA           TWR      │                     talents count in what is shown, never in a search                        │          ▓▓████  ████    │
+│FARM             HRV      │   Orange            Better than the standard building                                        │          ▓▓████  ▓▓████  │
+│RETAIN           MOD      │   Red               Worse                                                                    │          ▓▓████  ▓▓████  │
+│RETINA           TWR      │                     Talents count in what is shown, never in a search                        │          ▓▓████  ████    │
 │AXE              TWR      │                                                                                              │          ██████████      │
 │FRY              MOD ♥·   │ Your save                                                                                    │        ▓▓▓▓▓▓▓▓▓▓        │
-│FARE             HRV      │   ♥                 favorite                                                                 │                          │
-│FINE             MOD      │   ●                 unlocked                                                                 │                          │
-│FIRE             TWR      │   ·                 known                                                                    │                          │
-│FORE             TWR      │   ⭑                 mastered                                                                 │──────────────────────────┘
-│STONE            TWR  ●⭒  │   ⭒                 partly mastered                                                          │──────────────────────────┐
+│FARE             HRV      │   ♥                 Favorite                                                                 │                          │
+│FINE             MOD      │   ●                 Unlocked                                                                 │                          │
+│FIRE             TWR      │   ·                 Known                                                                    │                          │
+│FORE             TWR      │   ⭑                 Mastered                                                                 │──────────────────────────┘
+│STONE            TWR  ●⭒  │   ⭒                 Partly mastered                                                          │──────────────────────────┐
 │BURN             MOD      │                                                                                              │atus     Stats            │
 │MINE             HRV      │ Semantic Bonuses                                                                             │                          │
-│SOUP             HRV ♥●⭑  │   built             already built                                                            │                          │
-│DIRE             MOD      │   playable          the rack spells it and the level allows it                               │                          │
-│HOT              MOD      │   unplayable        the level allows it, the rack can't spell it                             │                          │
-│NEW              MOD  ·   │   restricted        the level forbids it                                                     │                          │
+│SOUP             HRV ♥●⭑  │   Built             Already built                                                            │                          │
+│DIRE             MOD      │   Playable          The rack spells it and the level allows it                               │                          │
+│HOT              MOD      │   Unplayable        The level allows it, the rack can't spell it                             │                          │
+│NEW              MOD  ·   │   Restricted        The level forbids it                                                     │                          │
 │OLD              MOD      │                                                                                              │                          │
 │TIN              TWR      │ Rack mode                                                                                    │                          │
-│                          │   Splits            ways to spend the rack on several words                                  │                          │
+│                          │   Splits            Ways to spend the rack on several words                                  │                          │
 │                          │                                                                                              │                          │
 │                          │  Close Esc                                                                                   │                          │
 └──────────────────────────└───────────────────────────────────────────── ▼ ──────────────────────────────────────────────┘──────────────────────────┘
-                           Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit
+                           Enter Build   ^S Rack mode   ^L Level   ^R Search   ^D Loadout   ^O Options   ^G Help   ^Q Quit

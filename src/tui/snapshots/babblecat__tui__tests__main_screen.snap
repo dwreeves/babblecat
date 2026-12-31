@@ -8,8 +8,8 @@ expression: screen(&mut app)
 ┌ Off by ─┐┌ Pattern ─────────────┐┌ Condition ──────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │         ││                      ││                                                                                                                 │
 └─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- Level: none
- Kind: all   Sort: rating   Search: none   Matches: 4
+ Level: (not set)
+ Sort: Rating   Search: (all)   Matches: 4
  Used (0):
 ┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ↗ ───────────────────────────────────────────────────────────┐
 │Word                     Pts Rating Stats                                   ││SOUP (harvester)                                        ████████      │
@@ -20,16 +20,16 @@ expression: screen(&mut app)
 │                                                                            ││INTERVAL: 3.2s                                        ████▓▓▓▓████    │
 │                                                                            ││RANGE:    3                                         ▓▓▓▓████████      │
 │                                                                            ││SPECIAL:  Multi-Harvest 1.54                          ▓▓▓▓▓▓▓▓        │
-│                                                                            ││♥ favorite  ● unlocked  ⭑ mastered                                    │
+│                                                                            ││♥ Favorite  ● Unlocked  ⭑ Mastered                                    │
 │                                                                            ││                                                                      │
 │                                                                            ││ Level                                                                │
 │                                                                            │└───────────────────────────────── ▼ ──────────────────────────────────┘
 │                                                                            │┌ Semantic Bonuses  Splits ↗ ──────────────────────────────────────────┐
 │                                                                            ││Word                     Pts Rating Bonus Status     Stats            │
-│                                                                            ││FRY              MOD ♥·    9   13.5  +50% playable   +19 Dmg          │
-│                                                                            ││NEW              MOD  ·    6   10.5  +50% playable   +.2 Atk Spd      │
-│                                                                            ││BURN             MOD       6   12.0  +50% unplayable +4 Burn Aura     │
-│                                                                            ││HOT              MOD       6   10.5  +50% unplayable +3.8 Burn Aura   │
+│                                                                            ││FRY              MOD ♥·    9   13.5  +50% Playable   +19 Dmg          │
+│                                                                            ││NEW              MOD  ·    6   10.5  +50% Playable   +.2 Atk Spd      │
+│                                                                            ││BURN             MOD       6   12.0  +50% Unplayable +4 Burn Aura     │
+│                                                                            ││HOT              MOD       6   10.5  +50% Unplayable +3.8 Burn Aura   │
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
@@ -37,4 +37,4 @@ expression: screen(&mut app)
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 └────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
-                           Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit
+                           Enter Build   ^S Rack mode   ^L Level   ^R Search   ^D Loadout   ^O Options   ^G Help   ^Q Quit

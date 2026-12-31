@@ -31,7 +31,7 @@ use crate::data::GamePaths;
 use crate::data::{
     Boost, Communal, Db, Kind, LOADOUT_MAX, LetterCounts, MasteryStats, Talents, Unit, UnitId,
 };
-use crate::filter::{self, Filter, Rules, Search, Sort, Unique};
+use crate::filter::{self, Filter, Meets, Rules, Search, Sort, Status, Tri, Unique};
 use crate::level::{Goal, Level, Mastery};
 use crate::semantic::Semantic;
 use crate::split::{Split, SplitSort};
@@ -47,7 +47,7 @@ use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, E
 #[cfg(feature = "native")]
 use ratatui::crossterm::execute;
 use ratatui::layout::{Position, Rect};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 #[cfg(feature = "native")]
 use std::time::Duration;
@@ -374,6 +374,8 @@ struct WordList {
     /// What it was last found for.
     asked: Option<Asked>,
     ids: Vec<UnitId>,
+    /// Those of them the level in play won't let be played.
+    barred: HashSet<UnitId>,
     /// How many words match; `ids` holds at most `MAX_ROWS` of them.
     total: usize,
     /// Why the last search failed, if it did.
@@ -545,6 +547,7 @@ impl App {
             list: WordList {
                 asked: None,
                 ids: Vec::new(),
+                barred: HashSet::new(),
                 total: 0,
                 error: None,
                 selected: 0,
@@ -582,6 +585,7 @@ impl App {
             scrolls: Regions::new(),
             quit: false,
         };
+        app.loadout_search = app.default_search(Scope::Loadout);
         // The loadout starts as the game last had it, like the rest of the save.
         let last = app.db.save.loadout.clone();
         let buildings =
@@ -596,10 +600,48 @@ impl App {
         app
     }
 
+    /// The level typed in the level modal, if the word makes one.
+    fn typed_level(&self) -> Option<Level> {
+        let typed = self.level_modal.input.to_string();
+        (!typed.is_empty() && self.db.level_problem(&typed).is_none()).then(|| Level::of(&typed))
+    }
+
+    /// The level the loadout is picked for: opened from the level modal, the
+    /// one typed there, loaded or not; else the one loaded.
+    fn loadout_level(&self) -> Option<Level> {
+        if self.back.contains(&Popup::Level) {
+            self.typed_level()
+        } else {
+            // A level is all in its word.
+            self.level.as_ref().map(|level| Level::of(&level.word))
+        }
+    }
+
     /// What `level` starts with: the loadout, less what it won't let start.
     fn starting(&self, level: Option<&Level>) -> Vec<UnitId> {
-        let allowed = |id: &UnitId| level.is_none_or(|level| level.starters.allow(&self.unit(*id).word));
-        self.built.loadout.iter().copied().filter(allowed).collect()
+        let loadout = &self.built.loadout;
+        let Some(level) = level else { return loadout.clone() };
+        let brought = level.starters.bring(loadout.iter().map(|&id| self.unit(id).word.as_str()));
+        loadout.iter().zip(brought).filter_map(|(&id, brought)| brought.then_some(id)).collect()
+    }
+
+    /// The buildings of the loadout that `level` leaves behind.
+    fn left_behind(&self, level: Option<&Level>) -> HashSet<UnitId> {
+        let starting = self.starting(level);
+        self.built.loadout.iter().copied().filter(|id| !starting.contains(id)).collect()
+    }
+
+    /// The search a view begins with, and goes back to when it is reset. The
+    /// loadout is picked from what is unlocked, whatever the level says of it.
+    fn default_search(&self, scope: Scope) -> Search {
+        match scope {
+            Scope::Main | Scope::Page => Search::default(),
+            Scope::Loadout => {
+                // With no save, nothing is unlocked to pick from.
+                let unlocked = (!self.db.save.is_empty()).then_some((Status::Unlocked, true));
+                Search { meets: Meets::ANY, status: unlocked.into_iter().collect(), ..Search::default() }
+            }
+        }
     }
 
     /// Puts the loadout among the used words, in place of whatever was.
@@ -758,7 +800,12 @@ impl App {
         let unique = self.unique();
         let lens = |pred: fn(Kind) -> bool| self.used_of(pred).map(|u| u.word.len()).collect();
         let is_tower = |k| k == Kind::Tower;
-        let mut filter = Filter { rack: self.rack(), rules: self.level_rules(), ..Filter::default() };
+        let mut filter = Filter {
+            rack: self.rack(),
+            rules: self.level_rules(),
+            starters: self.level.as_ref().map_or_default(|level| level.starters),
+            ..Filter::default()
+        };
         if unique.tower_letter {
             filter.taken_tower_initials =
                 self.used_of(is_tower).filter_map(|u| u.word.bytes().next()).collect();
@@ -888,6 +935,19 @@ impl App {
             self.store.set_partners(key, &self.built.best)?;
         }
         let found = self.store.search(&self.db, &filter, self.sort, key, MAX_ROWS)?;
+        // Listed whether the level lets them be played or not: which it doesn't.
+        self.list.barred = HashSet::new();
+        if filter.search.meets.level != Tri::Yes {
+            let mut allowed = filter;
+            allowed.search.meets.level = Tri::Yes;
+            let allowed: HashSet<UnitId> = self
+                .store
+                .search(&self.db, &allowed, self.sort, key, usize::MAX >> 2)?
+                .ids
+                .into_iter()
+                .collect();
+            self.list.barred = found.ids.iter().copied().filter(|id| !allowed.contains(id)).collect();
+        }
         (self.list.ids, self.list.total) = (found.ids, found.total);
         Ok(())
     }
