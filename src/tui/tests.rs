@@ -1543,14 +1543,18 @@ fn readme_pictures() {
         std::fs::write(docs.join(name), super::svg::picture(terminal.backend().buffer())).unwrap();
     };
 
-    type_text(&mut app, "perfectio");
+    type_text(&mut app, "imperfectio");
     press(&mut app, KeyCode::Tab);
     type_text(&mut app, "1");
     select(&mut app, "perfection");
     draw(&mut app, "search.svg");
 
+    // The level over an empty rack.
+    app.inputs.letters.clear();
+    app.inputs.missing.clear();
+    app.refresh();
     ctrl(&mut app, 'l');
-    type_text(&mut app, "cheater");
+    type_text(&mut app, "underhandedness");
     draw(&mut app, "level.svg");
     press(&mut app, KeyCode::Esc);
 

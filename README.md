@@ -1,4 +1,11 @@
-# `babblecat`
+<p align="center">
+    <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
+        <img alt="babblecat" src="docs/banner.svg">
+    </picture>
+</p>
+
+---
 
 Towers of Babble assistant. Look up words, levels, semantic bonuses, etc.
 
@@ -8,11 +15,26 @@ Towers of Babble assistant. Look up words, levels, semantic bonuses, etc.
 
 100% AI slop (except for this README).
 
+<details open>
+<summary>Search</summary>
+
 ![](docs/search.svg)
+
+</details>
+
+<details open>
+<summary>Level</summary>
 
 ![](docs/level.svg)
 
+</details>
+
+<details open>
+<summary>Rack mode</summary>
+
 ![](docs/rack.svg)
+
+</details>
 
 
 ## Background
