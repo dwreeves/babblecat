@@ -157,6 +157,89 @@ const CONDITION_WORDS: [&str; 28] = [
     "regexp_matches",
 ];
 
+/// What players call a column that has another name: the game's own
+/// abbreviations, and the short form of a longer name.
+const ALIASES: [(&str, &str); 34] = [
+    ("hp", "health"),
+    ("dmg", "damage"),
+    ("atk_spd", "attack_speed"),
+    ("atkspd", "attack_speed"),
+    ("attack_spd", "attack_speed"),
+    ("atk_speed", "attack_speed"),
+    ("spd", "attack_speed"),
+    ("speed", "attack_speed"),
+    ("interval", "attack_interval"),
+    ("atk_interval", "attack_interval"),
+    ("rng", "range"),
+    ("armour", "armor"),
+    ("shred", "armor_shred"),
+    ("heal", "heal_aura"),
+    ("burn", "burn_aura"),
+    ("harvest", "harvest_amount"),
+    ("hrv", "harvest_amount"),
+    ("hrv_spd", "harvest_speed"),
+    ("harvest_spd", "harvest_speed"),
+    ("hrv_speed", "harvest_speed"),
+    ("hrv_range", "harvest_range"),
+    ("hrv_interval", "harvest_interval"),
+    ("multi", "multi_harvest"),
+    ("critical", "crit"),
+    ("knock", "knockback"),
+    ("pts", "points"),
+    ("type", "kind"),
+    ("tier", "level_tier"),
+    ("difficulty", "level_tier"),
+    ("faction", "level_faction"),
+    ("mods", "level_mods"),
+    ("fav", "favorite"),
+    ("favourite", "favorite"),
+    ("mastered", "mastery"),
+];
+
+/// How many letters must be typed, dropped or swapped for another to turn `a` into `b`.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    // The edits from what is read of `a` so far to each length of `b`.
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut next = vec![i + 1];
+        for ((y, pair), left) in b.iter().zip(row.windows(2)).zip(0..) {
+            let (over, up) = (pair.first().copied().unwrap_or(0), pair.last().copied().unwrap_or(0));
+            let before = next.get(left).copied().unwrap_or(0);
+            next.push((over + usize::from(x != *y)).min(up + 1).min(before + 1));
+        }
+        row = next;
+    }
+    row.last().copied().unwrap_or(0)
+}
+
+/// The column a name that is none was likely meant for: what it is short
+/// for, or the one it is a slip of the keys from. Nothing for a name that is
+/// near none of them.
+fn suggestion<'a>(name: &str, columns: &'a HashSet<String>) -> Option<&'a str> {
+    let alias = ALIASES.iter().find(|(short, _)| *short == name).map(|(_, column)| *column);
+    if let Some(column) = alias.and_then(|column| columns.get(column)) {
+        return Some(column);
+    }
+    // The underscores aside: they are the easiest to leave out.
+    let bare = |text: &str| text.replace('_', "");
+    let typed = bare(name);
+    let most = match typed.len() {
+        0..=3 => return None,
+        4..=5 => 1,
+        6..=9 => 2,
+        _ => 3,
+    };
+    // Not the letter counts, which are near everything short.
+    let named = columns.iter().filter(|column| !column.starts_with("l_") && !column.starts_with("p_"));
+    let mut near: Vec<(usize, &str)> = named
+        .map(|column| (edits(&typed, &bare(column)), column.as_str()))
+        .filter(|(n, _)| *n <= most)
+        .collect();
+    near.sort_unstable();
+    near.first().map(|(_, column)| *column)
+}
+
 /// Refuses a condition that is anything but a simple expression: numbers,
 /// quoted strings, comparisons and arithmetic, balanced brackets, and names
 /// that are a column of `words` or one of `CONDITION_WORDS`. So it cannot
@@ -169,13 +252,13 @@ fn check_condition(text: &str, columns: &HashSet<String>) -> Result<()> {
         match c {
             _ if c.is_ascii_whitespace() => {}
             '(' => depth += 1,
-            ')' => depth = depth.checked_sub(1).context("the condition has a ) too many")?,
+            ')' => depth = depth.checked_sub(1).context("unmatched )")?,
             // A string; two quotes inside it are one quote.
             '\'' => loop {
                 match chars.next() {
                     Some('\'') if chars.next_if_eq(&'\'').is_none() => break,
                     Some(_) => {}
-                    None => bail!("the condition has an unclosed quote"),
+                    None => bail!("unclosed quote"),
                 }
             },
             '"' | 'a'..='z' | 'A'..='Z' | '_' => {
@@ -185,7 +268,7 @@ fn check_condition(text: &str, columns: &HashSet<String>) -> Result<()> {
                         match chars.next() {
                             Some('"') => break,
                             Some(other) => name.push(other),
-                            None => bail!("the condition has an unclosed quote"),
+                            None => bail!("unclosed quote"),
                         }
                     }
                 } else {
@@ -197,18 +280,21 @@ fn check_condition(text: &str, columns: &HashSet<String>) -> Result<()> {
                 let lower = name.to_ascii_lowercase();
                 let word = c != '"' && CONDITION_WORDS.contains(&lower.as_str());
                 if !word && !columns.contains(&lower) {
-                    bail!("the condition can't use {name:?}: not a column");
+                    match suggestion(&lower, columns) {
+                        Some(meant) => bail!("{name}: invalid column (did you mean {meant}?)"),
+                        None => bail!("{name}: invalid column"),
+                    }
                 }
             }
             '0'..='9' | '.' => while chars.next_if(|n| n.is_ascii_digit() || *n == '.').is_some() {},
-            '-' if chars.peek() == Some(&'-') => bail!("the condition can't hold a comment"),
-            '/' if chars.peek() == Some(&'*') => bail!("the condition can't hold a comment"),
+            '-' if chars.peek() == Some(&'-') => bail!("comments aren't allowed"),
+            '/' if chars.peek() == Some(&'*') => bail!("comments aren't allowed"),
             '=' | '<' | '>' | '!' | '+' | '-' | '*' | '/' | '%' | ',' => {}
-            _ => bail!("the condition can't use {c:?}"),
+            _ => bail!("{c}: invalid character"),
         }
     }
     if depth > 0 {
-        bail!("the condition has an unclosed (");
+        bail!("unclosed (");
     }
     Ok(())
 }
@@ -1098,6 +1184,35 @@ mod tests {
             assert!(store.search(&db, &bad, Sort::Rating, None, 10).is_err(), "{sql}");
         }
         assert_eq!(condition("len > 0").len(), db.len());
+    }
+
+    /// A name that is no column is said to be none, in a few words, with the
+    /// column it was likely meant for where there is one.
+    #[test]
+    fn a_wrong_column_is_named() {
+        let named = "health damage attack_speed heal_aura burn_aura multi_harvest multishot points len l_a";
+        let columns: HashSet<String> = named.split(' ').map(String::from).collect();
+        let said = |sql: &str| check_condition(sql, &columns).unwrap_err().to_string();
+        // What the game calls it for short.
+        assert_eq!(said("hp > 3"), "hp: invalid column (did you mean health?)");
+        assert_eq!(said("len > 3 and DMG > 1"), "DMG: invalid column (did you mean damage?)");
+        for short in ["atk_spd", "spd", "speed"] {
+            assert_eq!(suggestion(short, &columns), Some("attack_speed"), "{short}");
+        }
+        assert_eq!(suggestion("heal", &columns), Some("heal_aura"));
+        // A slip of the keys, or an underscore left out or put in.
+        assert_eq!(suggestion("helth", &columns), Some("health"));
+        assert_eq!(suggestion("multiharvest", &columns), Some("multi_harvest"));
+        assert_eq!(suggestion("multi_shot", &columns), Some("multishot"));
+        // Nothing near it: no guess. Nor a guess at what the player might have had in mind.
+        assert_eq!(said("zzzzqqq > 1"), "zzzzqqq: invalid column");
+        for far in ["fire", "ice", "la", "xyz", "nonsense"] {
+            assert_eq!(suggestion(far, &columns), None, "{far}");
+        }
+        // An alias for a column this data doesn't have is no help.
+        assert_eq!(suggestion("tier", &columns), None);
+        assert_eq!(said("len > 3 ; x"), ";: invalid character");
+        assert_eq!(said("(len > 3"), "unclosed (");
     }
 
     /// A condition is one plain expression: it can't reach other tables, run
