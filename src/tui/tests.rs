@@ -1558,7 +1558,9 @@ fn readme_pictures() {
     draw(&mut app, "level.svg");
     press(&mut app, KeyCode::Esc);
 
-    // Rack mode, on the split CHEATERS WIN.
+    // Rack mode, on the split CHEATERS WIN, with PLAYER built for WIN to have a bonus on.
+    app.built.used.push(id_of(&app, "player"));
+    app.used_changed();
     app.inputs.letters.set("RSCEWINETAH");
     app.inputs.missing.clear();
     app.inputs.focus = Focus::Letters;

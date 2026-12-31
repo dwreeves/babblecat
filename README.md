@@ -9,9 +9,12 @@
 
 Towers of Babble assistant. Look up words, levels, semantic bonuses, etc.
 
-[**Web version available here.**](https://dwreeves.github.io/babblecat/)
-
 `babblecat` as in **Babble Cat**alog.
+
+[**Web version available here.**](https://dwreeves.github.io/babblecat/)
+Please note the web version is not great on mobile; this is just the code compiled to WASM.
+Additionally, the web version is missing features available with local user data.
+**The terminal installation is the recommended way to use Babblecat.**
 
 100% AI slop (except for this README).
 
