@@ -28,11 +28,13 @@ mod word;
 
 #[cfg(feature = "native")]
 use crate::data::GamePaths;
-use crate::data::{Boost, Communal, Db, Kind, LOADOUT_MAX, LetterCounts, Talents, Unit, UnitId};
+use crate::data::{
+    Boost, Communal, Db, Kind, LOADOUT_MAX, LetterCounts, MasteryStats, Talents, Unit, UnitId,
+};
 use crate::filter::{self, Filter, Rules, Search, Sort, Unique};
 use crate::level::{Goal, Level, Mastery};
 use crate::semantic::Semantic;
-use crate::split::{Split, SplitSearch, SplitSort};
+use crate::split::{Split, SplitSort};
 use crate::store::{PartnerKey, Store};
 use anyhow::Result;
 use field::TextField;
@@ -108,6 +110,10 @@ enum Action {
     UsedGrid(bool),
     /// Options: how the rack is drawn.
     Look(RackLook),
+    /// Options: which buildings have their mastered stats.
+    Mastery(MasteryStats),
+    /// Options: whether the stats count the talents.
+    TalentsStats(bool),
     /// A tile of the loadout's grid or the used words': the cursor goes to it and its word opens.
     Tile(usize),
     LevelLoad,
@@ -159,6 +165,8 @@ enum Action {
     History(Step),
     /// Open one of a word's tables on its own, larger.
     Table(word::TableKind, UnitId),
+    /// Turns the word's modal to another of the word's tabs.
+    WordTab(word::Tab),
 }
 
 /// The things the scroll wheel can act on; it acts on whichever is under the pointer.
@@ -256,7 +264,7 @@ impl RackLook {
 }
 
 /// The rows of Options, top to bottom: what Enter or a click on each does.
-const OPTIONS: [Action; 7] = [
+const OPTIONS: [Action; 12] = [
     Action::LoadoutGrid(true),
     Action::LoadoutGrid(false),
     Action::UsedGrid(true),
@@ -264,6 +272,11 @@ const OPTIONS: [Action; 7] = [
     Action::Look(RackLook::Wide),
     Action::Look(RackLook::Skinny),
     Action::Look(RackLook::Text),
+    Action::Mastery(MasteryStats::Auto),
+    Action::Mastery(MasteryStats::All),
+    Action::Mastery(MasteryStats::None),
+    Action::TalentsStats(true),
+    Action::TalentsStats(false),
 ];
 
 /// Rows fetched per search; the match count shown is always the full total.
@@ -347,7 +360,7 @@ struct Asked {
 #[derive(PartialEq)]
 enum Mode {
     Words { sort: Sort, bonus_only: bool },
-    Splits { sort: SplitSort, search: SplitSearch, locked: Vec<UnitId> },
+    Splits { sort: SplitSort, locked: Vec<UnitId> },
 }
 
 /// The row the cursor is on, to find again in a list found anew.
@@ -434,6 +447,8 @@ struct App {
     stale: bool,
     /// Options: how the rack is drawn.
     rack_look: RackLook,
+    /// Options: which buildings have their mastered stats.
+    mastery_stats: MasteryStats,
     /// The row of Options the cursor is on.
     options_cursor: usize,
     list: WordList,
@@ -525,6 +540,7 @@ impl App {
             held: false,
             stale: false,
             rack_look: RackLook::Wide,
+            mastery_stats: MasteryStats::Auto,
             options_cursor: 0,
             list: WordList {
                 asked: None,
@@ -633,6 +649,16 @@ impl App {
         }
     }
 
+    /// True when the search of `scope` is over splits of the rack, somewhere
+    /// in its view: there it asks them what it asks of a split as a whole.
+    fn over_splits(&self, scope: Scope) -> bool {
+        match scope {
+            Scope::Main => self.split.on || self.split.side == word::TableKind::Splits,
+            Scope::Loadout => false,
+            Scope::Page => self.word.as_ref().is_some_and(word::WordModal::lists_splits),
+        }
+    }
+
     /// Finds again whatever the search just edited is over.
     fn search_changed(&mut self) {
         match self.scope {
@@ -661,8 +687,30 @@ impl App {
             RackLook::Skinny => "skinny",
             RackLook::Text => "text",
         };
-        serde_json::json!({ "loadout_grid": self.grid, "used_grid": self.grid_used, "rack": rack })
-            .to_string()
+        let mastery = self.mastery_stats.label().to_lowercase();
+        serde_json::json!({
+            "loadout_grid": self.grid,
+            "used_grid": self.grid_used,
+            "rack": rack,
+            "mastery_stats": mastery,
+            "talents_stats": self.talents_on,
+        })
+        .to_string()
+    }
+
+    /// Gives the buildings `which` says their mastered stats, on the cards and in the searches.
+    fn set_mastery_stats(&mut self, which: MasteryStats) {
+        if which == self.mastery_stats {
+            return;
+        }
+        self.mastery_stats = which;
+        // Anything else still reading the words keeps them as they were.
+        let changed = Arc::make_mut(&mut self.db).set_mastery(which);
+        let restated = self.store.restate(&self.db, &changed);
+        self.refresh();
+        if let Err(e) = restated {
+            self.list.error = Some(brief(&e));
+        }
     }
 
     /// Takes up options kept by `options`. Whatever is missing or unreadable is left as it is.
@@ -671,12 +719,18 @@ impl App {
         let flag = |name: &str| kept.get(name).and_then(serde_json::Value::as_bool);
         self.grid = flag("loadout_grid").unwrap_or(self.grid);
         self.grid_used = flag("used_grid").unwrap_or(self.grid_used);
+        self.talents_on = flag("talents_stats").unwrap_or(self.talents_on);
         self.rack_look = match kept.get("rack").and_then(serde_json::Value::as_str) {
             Some("wide") => RackLook::Wide,
             Some("skinny") => RackLook::Skinny,
             Some("text") => RackLook::Text,
             _ => self.rack_look,
         };
+        let mastery = kept.get("mastery_stats").and_then(serde_json::Value::as_str);
+        let mastery = MasteryStats::ALL
+            .into_iter()
+            .find(|which| Some(which.label().to_lowercase().as_str()) == mastery);
+        self.set_mastery_stats(mastery.unwrap_or(self.mastery_stats));
     }
 
     /// The options to keep, if any has changed since they were last taken.
@@ -763,11 +817,7 @@ impl App {
     /// What the list is asked for now.
     fn asked(&self) -> Asked {
         let mode = if self.split.on {
-            Mode::Splits {
-                sort: self.split.sort,
-                search: self.split.search.clone(),
-                locked: self.split.locked.clone(),
-            }
+            Mode::Splits { sort: self.split.sort, locked: self.split.locked.clone() }
         } else {
             Mode::Words { sort: self.sort, bonus_only: self.built.only }
         };

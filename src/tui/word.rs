@@ -1,12 +1,15 @@
 //! The modal a click on a word leads to.
 //!
-//! It shows a word (its details, and beside them its semantic bonuses and
-//! the rack splits that use it), a rack split, or one of a word's tables on
-//! its own, larger. A click in it turns it to what was clicked, and it
-//! remembers where it has been since it opened, to go back and forward.
+//! It shows a word or a rack split. A word has tabs: its details (and beside
+//! them, where there is room, its semantic bonuses and the rack splits that
+//! use it), each of those tables on its own, and the level it makes. A click
+//! in it turns it to what was clicked, and it remembers where it has been
+//! since it opened, to go back and forward.
 
 use super::draw::Button;
+use super::draw::NARROW;
 use super::layout::scrolled;
+use super::modals::LevelPreview;
 use super::partners::Partners;
 use super::split::{Beside, page_of};
 use super::table::WordTable;
@@ -14,6 +17,7 @@ use super::theme::{self, dim};
 use super::{Action, App, Pane, Popup, Step};
 use crate::data::UnitId;
 use crate::filter::Search;
+use crate::level::Level;
 use crate::split::Split;
 use crate::store::search_sql;
 use crate::term::KeyCode;
@@ -21,7 +25,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 
 /// How many things the modal remembers having shown.
 const HISTORY: usize = 100;
@@ -29,10 +33,33 @@ const HISTORY: usize = 100;
 /// What the modal can show.
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Shown {
-    Word(UnitId),
+    /// A word, turned to one of its tabs.
+    Word(UnitId, Tab),
     Rack(Split),
-    /// One of a word's tables on its own.
-    Table(TableKind, UnitId),
+}
+
+/// The tabs of a word.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Tab {
+    Details,
+    /// One of its tables on its own.
+    Table(TableKind),
+    /// The level it makes.
+    Level,
+}
+
+impl Tab {
+    pub(super) const ALL: [Tab; 4] =
+        [Tab::Details, Tab::Table(TableKind::Bonuses), Tab::Table(TableKind::Splits), Tab::Level];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Details => "Details",
+            Tab::Table(TableKind::Bonuses) => "Semantic Bonuses",
+            Tab::Table(TableKind::Splits) => "Rack splits",
+            Tab::Level => "Level",
+        }
+    }
 }
 
 /// The tables of splits a click can come from.
@@ -119,7 +146,7 @@ impl WordModal {
     #[cfg(test)]
     pub(super) fn unit(&self) -> Option<UnitId> {
         match self.shown() {
-            Some(Shown::Word(id)) => Some(*id),
+            Some(Shown::Word(id, Tab::Details)) => Some(*id),
             _ => None,
         }
     }
@@ -134,7 +161,22 @@ impl WordModal {
     #[cfg(test)]
     pub(super) fn table(&self) -> Option<(TableKind, UnitId, usize)> {
         match self.history.get(self.at) {
-            Some(Entry { item: Shown::Table(kind, unit), cursor, .. }) => Some((*kind, *unit, *cursor)),
+            Some(Entry { item: Shown::Word(unit, Tab::Table(kind)), cursor, .. }) => {
+                Some((*kind, *unit, *cursor))
+            }
+            _ => None,
+        }
+    }
+
+    /// True when what it shows has a table of splits.
+    pub(super) fn lists_splits(&self) -> bool {
+        matches!(self.shown(), Some(Shown::Word(_, Tab::Details | Tab::Table(TableKind::Splits))))
+    }
+
+    /// The tab of the word showing.
+    fn tab(&self) -> Option<Tab> {
+        match self.shown() {
+            Some(Shown::Word(_, tab)) => Some(*tab),
             _ => None,
         }
     }
@@ -161,15 +203,15 @@ impl WordModal {
 
 impl App {
     /// The "↗" after a table's title, at column `x` of the top of `area`:
-    /// opens the table on its own, larger.
+    /// opens the table on its own, larger. The space after it takes the click too.
     pub(super) fn larger(&mut self, x: u16, area: Rect, action: Action) -> Span<'static> {
-        self.hits.add(Rect::new(x, area.y, 1, 1).intersection(area), action);
+        self.hits.add(Rect::new(x, area.y, 2, 1).intersection(area), action);
         Span::styled("\u{2197}", Style::new().add_modifier(Modifier::BOLD))
     }
 
     /// Opens the modal of a word, or turns the open one to it.
     pub(super) fn open_word(&mut self, unit: UnitId) {
-        self.show(Shown::Word(unit));
+        self.show(Shown::Word(unit, Tab::Details));
     }
 
     /// The same for the split on row `n` of one of the tables of splits.
@@ -183,9 +225,24 @@ impl App {
         }
     }
 
-    /// The same for one of a word's tables on its own.
+    /// The same for one of a word's tables on its own: a tab of the word.
     pub(super) fn open_table(&mut self, kind: TableKind, unit: UnitId) {
-        self.show(Shown::Table(kind, unit));
+        let tab = Tab::Table(kind);
+        let open = self.popup == Some(Popup::Word);
+        match self.word.as_ref().and_then(WordModal::shown) {
+            Some(Shown::Word(shown, _)) if open && *shown == unit => self.turn(tab),
+            _ => self.show(Shown::Word(unit, tab)),
+        }
+    }
+
+    /// Turns the word showing to another of its tabs. It is the same place been.
+    pub(super) fn turn(&mut self, tab: Tab) {
+        let entry = self.word.as_mut().and_then(|word| word.history.get_mut(word.at));
+        let Some(Entry { item: Shown::Word(_, shown), detail, cursor, .. }) = entry else { return };
+        if *shown != tab {
+            (*shown, *detail, *cursor) = (tab, 0, 0);
+            self.load_shown();
+        }
     }
 
     /// Shows something new: it goes after what is showing, in place of
@@ -196,9 +253,9 @@ impl App {
             self.word = None;
         }
         self.word.get_or_insert_default().remember(item);
-        // Opened from the used words or the loadout, it closes back onto them.
+        // Opened from the used words, the loadout or a level, it closes back onto them.
         match self.popup {
-            Some(from @ (Popup::Used | Popup::Loadout)) => self.back.push(from),
+            Some(from @ (Popup::Used | Popup::Loadout | Popup::Level)) => self.back.push(from),
             Some(Popup::Word) => {}
             _ => self.back.clear(),
         }
@@ -223,9 +280,9 @@ impl App {
     pub(super) fn load_shown(&mut self) {
         let search = self.word.as_ref().and_then(WordModal::search).cloned().unwrap_or_default();
         let (bonuses, splits) = match self.word.as_ref().and_then(WordModal::shown) {
-            Some(Shown::Word(unit)) => (Some(*unit), Some(*unit)),
-            Some(Shown::Table(TableKind::Bonuses, unit)) => (Some(*unit), None),
-            Some(Shown::Table(TableKind::Splits, unit)) => (None, Some(*unit)),
+            Some(Shown::Word(unit, Tab::Details)) => (Some(*unit), Some(*unit)),
+            Some(Shown::Word(unit, Tab::Table(TableKind::Bonuses))) => (Some(*unit), None),
+            Some(Shown::Word(unit, Tab::Table(TableKind::Splits))) => (None, Some(*unit)),
             _ => (None, None),
         };
         let partners = bonuses.and_then(|unit| self.partners_of(unit, &search));
@@ -259,9 +316,9 @@ impl App {
         }
     }
 
-    /// Left and right go back and forward. In a table the other arrows move
-    /// its cursor and Enter opens the row under it; elsewhere they scroll the
-    /// details and Enter closes, like Esc.
+    /// Left and right go back and forward, Tab through a word's tabs. In a
+    /// table the other arrows move its cursor and Enter opens the row under
+    /// it; elsewhere they scroll and Enter closes, like Esc, or loads the level.
     pub(super) fn key_word(&mut self, code: KeyCode) {
         match code {
             KeyCode::Left => return self.perform(Action::History(Step::Back)),
@@ -269,7 +326,16 @@ impl App {
             _ => {}
         }
         let Some(word) = &mut self.word else { return };
-        let table = matches!(word.shown(), Some(Shown::Table(..)));
+        if let (KeyCode::Tab | KeyCode::BackTab, Some(tab)) = (code, word.tab()) {
+            let at = Tab::ALL.iter().position(|of| *of == tab).unwrap_or(0);
+            // Round and round.
+            let to = (at + if code == KeyCode::Tab { 1 } else { Tab::ALL.len() - 1 }) % Tab::ALL.len();
+            return self.perform(Action::WordTab(Tab::ALL.get(to).copied().unwrap_or(tab)));
+        }
+        if let (KeyCode::Enter, Some(&Shown::Word(unit, Tab::Level))) = (code, word.shown()) {
+            return self.perform(Action::LevelOf(unit));
+        }
+        let table = matches!(word.tab(), Some(Tab::Table(_)));
         if table && code == KeyCode::Enter {
             let cursor = word.cursor().map_or(0, |cursor| *cursor);
             let partner = word.partners.as_ref().and_then(|p| p.data.as_ref()).map(|d| d.order.get(cursor));
@@ -302,41 +368,52 @@ impl App {
         let detail = word.detail().map_or(0, |detail| *detail);
         let area = f.area();
         let title = match &shown {
-            Shown::Word(unit) => format!(" {} ", self.unit(*unit).word.to_uppercase()),
+            Shown::Word(unit, _) => format!(" {} ", self.unit(*unit).word.to_uppercase()),
             Shown::Rack(_) => " Rack split ".to_string(),
-            Shown::Table(TableKind::Bonuses, unit) => {
-                format!(" {} - Semantic Bonuses ", self.unit(*unit).word.to_uppercase())
-            }
-            Shown::Table(TableKind::Splits, unit) => {
-                format!(" {} - Rack splits ", self.unit(*unit).word.to_uppercase())
-            }
         };
         let inner = self.modal(f, title, area.width.saturating_sub(8), area.height.saturating_sub(4));
         let [body, buttons] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
         // A column in from the frame.
         let padded = |area: Rect| Rect { x: area.x + 1, width: area.width.saturating_sub(2), ..area };
         let (detail, more) = match shown {
-            Shown::Word(unit) => {
-                let [left, right] =
-                    Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)]).areas(body);
-                let [bonuses, splits] =
-                    Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(right);
-                self.scrolls.add(left, Pane::WordDetail);
-                let drawn = self.draw_word(f, padded(left), unit, detail);
-                let bonus_offset = self.draw_word_bonuses(f, bonuses, unit);
-                let split_offset = self.draw_word_modal_splits(f, splits, unit);
-                if let Some(word) = &mut self.word {
-                    (word.bonuses, word.splits_offset) = (bonus_offset, split_offset);
+            Shown::Word(unit, tab) => {
+                let tabs = Tab::ALL.map(|of| (of.name(), of == tab, Action::WordTab(of)));
+                self.tabs(f, body, &tabs);
+                let body = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
+                match tab {
+                    // Too narrow for the tables beside the details: they have their tabs.
+                    Tab::Details if area.width < NARROW => {
+                        self.scrolls.add(body, Pane::WordDetail);
+                        let text = self.word_lines(unit);
+                        self.draw_word(f, padded(body), unit, text, detail)
+                    }
+                    Tab::Details => {
+                        let [left, right] =
+                            Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
+                                .areas(body);
+                        let [bonuses, splits] =
+                            Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+                                .areas(right);
+                        self.scrolls.add(left, Pane::WordDetail);
+                        let text = self.word_lines(unit);
+                        let drawn = self.draw_word(f, padded(left), unit, text, detail);
+                        let bonus_offset = self.draw_word_bonuses(f, bonuses, unit);
+                        let split_offset = self.draw_word_modal_splits(f, splits, unit);
+                        if let Some(word) = &mut self.word {
+                            (word.bonuses, word.splits_offset) = (bonus_offset, split_offset);
+                        }
+                        drawn
+                    }
+                    Tab::Table(kind) => {
+                        self.draw_table(f, body, inner, kind);
+                        (detail, false)
+                    }
+                    Tab::Level => self.draw_word_level(f, padded(body), unit, detail),
                 }
-                drawn
             }
             Shown::Rack(split) => {
                 self.scrolls.add(body, Pane::WordDetail);
                 self.draw_split(f, padded(body), &split, detail)
-            }
-            Shown::Table(kind, _) => {
-                self.draw_table(f, body, inner, kind);
-                (detail, false)
             }
         };
         if let Some(at) = self.word.as_mut().and_then(WordModal::detail) {
@@ -344,9 +421,10 @@ impl App {
         }
         theme::modal_marks(f, theme::around(inner), detail > 0, more);
         // Back and forward are always there, and dim with nowhere to go.
-        // A split has no table to search.
+        // Neither a split nor a level has a table to search.
         let searched = self.word.as_ref().and_then(WordModal::search).map_or_default(search_sql);
-        let has_tables = !matches!(self.word.as_ref().and_then(WordModal::shown), Some(Shown::Rack(_)));
+        let has_tables =
+            matches!(self.word.as_ref().and_then(WordModal::tab), Some(Tab::Details | Tab::Table(_)));
         let row = [
             Button::new("Back", "\u{2190}", Action::History(Step::Back)).enabled(at > 0),
             Button::new("Forward", "\u{2192}", Action::History(Step::Forward)).enabled(at + 1 < len),
@@ -363,6 +441,27 @@ impl App {
                 Line::from(vec![Span::styled("Search: ", dim()), Span::styled(searched, theme::changed())]);
             f.render_widget(Paragraph::new(line), at);
         }
+    }
+
+    /// The level a word makes, as its preview, and under it the way to load
+    /// it. Returns the first row shown and whether there is more below.
+    fn draw_word_level(&mut self, f: &mut Frame, area: Rect, unit: UnitId, offset: usize) -> (usize, bool) {
+        self.scrolls.add(area, Pane::WordDetail);
+        let word = self.unit(unit).word.clone();
+        if let Some(problem) = self.db.level_problem(&word) {
+            let text = Paragraph::new(problem).style(theme::error()).wrap(Wrap { trim: true });
+            f.render_widget(text, area);
+            return (0, false);
+        }
+        let preview = LevelPreview::new(&Level::of(&word), None, area.width);
+        // The last rows are the button's.
+        let page = Rect { height: area.height.saturating_sub(2), ..area };
+        let (skip, more) = preview.show(f, page, u16::try_from(offset).unwrap_or(u16::MAX));
+        let under =
+            Rect::new(area.x, page.y + preview.rows().saturating_sub(skip).min(page.height), area.width, 1);
+        let load = Button::new("Load level", "Enter", Action::LevelOf(unit));
+        self.buttons(f, under.intersection(area), &[load]);
+        (usize::from(skip), more)
     }
 
     /// A table's box: its name, then the "↗" that opens it larger.

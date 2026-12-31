@@ -2,14 +2,14 @@
 //! instead of the words one at a time.
 
 use super::glyph::glyph_small;
-use super::layout::{cells, scrolled, wrap_around};
+use super::layout::{Linked, cells, scrolled, wrap_around};
 use super::theme::{self, ORANGE, accent, dim, kind_color, lacking, pane, pct};
 use super::word::{Rows, TableKind};
 use super::{Action, App, MAX_ROWS, Pane};
 use crate::data::{Kind, LetterCounts, UnitId};
 use crate::filter::{Filter, Search, Sort};
 use crate::level::MASTERED;
-use crate::split::{Candidate, Limits, Split, SplitSearch, SplitSort, Splits, splits};
+use crate::split::{Candidate, Limits, Split, SplitSort, Splits, splits};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -28,7 +28,6 @@ pub(super) fn page_of(rows: &[Split], offset: usize, page: usize) -> Vec<(usize,
 pub(super) struct SplitView {
     pub(super) on: bool,
     pub(super) sort: SplitSort,
-    pub(super) search: SplitSearch,
     pub(super) rows: Vec<Split>,
     /// The search gave up before it had seen every split.
     pub(super) cut: bool,
@@ -193,11 +192,9 @@ impl App {
             with: with.map_or_else(|| self.split.locked.clone(), |with| vec![with]),
         };
         let rack = filter.rack.unwrap_or_default();
-        // The criteria for a split as a whole belong to rack mode.
-        let any = SplitSearch::default();
-        let (search, sort) =
-            if with.is_some() { (&any, SplitSort::Points) } else { (&self.split.search, self.split.sort) };
-        Ok(splits(&self.db, &words, &rack, search, sort, &limits, keep))
+        // The list has a sort of its own; the splits of one word come best first.
+        let sort = if with.is_some() { SplitSort::Points } else { self.split.sort };
+        Ok(splits(&self.db, &words, &rack, &filter.search.split, sort, &limits, keep))
     }
 
     /// Splits the rack again, for the list.
@@ -527,10 +524,7 @@ impl App {
         // Each word says which of the others it has a bonus with.
         let bonuses = self.split_bonuses(&split.words);
         let (full, height) = (usize::from(inner.width.max(1)), usize::from(inner.height));
-        let mut lines = wrap_around(lines, full, 0, full);
-        // Where each word's name is: it opens the word's modal. And its buttons.
-        let mut headings: Vec<(usize, UnitId)> = Vec::new();
-        let mut buttons: Vec<(usize, u16, u16, Action)> = Vec::new();
+        let mut text = Linked::from(wrap_around(lines, full, 0, full));
         let face = theme::button();
         for &id in &split.words {
             let u = self.unit(id);
@@ -564,32 +558,27 @@ impl App {
                 line.spans.push(Span::raw(" ".repeat(gap)));
                 line.spans.extend(row.spans);
             }
-            lines.push(Line::default());
-            headings.push((lines.len(), id));
-            lines.extend(card);
+            text.push(Line::default());
+            // The word's name opens its modal.
+            let mut card = card.into_iter();
+            text.push(card.next().unwrap_or_default());
+            text.link(0, u.word.len(), Action::Word(id));
+            text.lines.extend(card);
             let lock = if self.split.locked.contains(&id) { " Unlock " } else { " Lock " };
-            buttons.push((lines.len(), 0, 7, Action::BuildWord(id)));
-            buttons.push((lines.len(), 8, cells(lock.len()), Action::Lock(id)));
-            lines.push(Line::from(vec![
+            text.push(Line::from(vec![
                 Span::styled(" Build ", face),
                 Span::raw(" "),
                 Span::styled(lock, face),
             ]));
+            text.link(0, 7, Action::BuildWord(id));
+            text.link(8, lock.len(), Action::Lock(id));
         }
-        let offset = offset.min(lines.len().saturating_sub(height));
-        let more = offset + height < lines.len();
-        f.render_widget(Paragraph::new(lines).scroll((cells(offset), 0)), inner);
-        for (line, id) in headings {
-            let Some(row) = line.checked_sub(offset) else { continue };
-            let at =
-                Rect::new(inner.x, inner.y.saturating_add(cells(row)), cells(self.unit(id).word.len()), 1);
-            self.hits.add(at.intersection(inner), Action::Word(id));
+        let offset = offset.min(text.lines.len().saturating_sub(height));
+        let more = offset + height < text.lines.len();
+        for (at, action) in text.hits(inner, offset) {
+            self.hits.add(at, action);
         }
-        for (line, x, w, action) in buttons {
-            let Some(row) = line.checked_sub(offset) else { continue };
-            let at = Rect::new(inner.x.saturating_add(x), inner.y.saturating_add(cells(row)), w, 1);
-            self.hits.add(at.intersection(inner), action);
-        }
+        f.render_widget(Paragraph::new(text.lines).scroll((cells(offset), 0)), inner);
         (offset, more)
     }
 }

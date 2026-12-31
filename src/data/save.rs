@@ -31,7 +31,7 @@ pub(crate) struct Marks {
 }
 
 /// The player's save. Words are lowercase. Empty when there is no save.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Save {
     favorites: HashSet<String>,
     unlocked: HashSet<String>,

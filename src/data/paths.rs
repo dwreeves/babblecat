@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 /// Where the game keeps its data.
+#[derive(Clone)]
 pub(crate) struct GamePaths {
     /// The `StreamingAssets` folder: the JSON files and word lists.
     pub(crate) streaming: PathBuf,

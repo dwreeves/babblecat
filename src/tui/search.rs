@@ -8,18 +8,20 @@ use crate::filter::{Choice, Double, Edge, Resource, Status, Tick, Tri, WordKind}
 use crate::level::{Faction, Group, Mod, Tier};
 use crate::store::search_sql;
 
-/// The tabs of the form: what a word must be, and what the level it makes must be.
+/// The tabs of the form: what a word must be, what the level it makes must be, and in
+/// rack mode what a split of the rack must be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum Tab {
     #[default]
     Unit,
     Level,
+    Rack,
 }
 
 /// One field of the form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Field {
-    /// Rack mode only, like the five after it: what a split as a whole must be.
+    /// The Rack tab's, like the five after it: what a split as a whole must be.
     Perfect,
     MinWords,
     MaxWords,
@@ -32,21 +34,25 @@ pub(super) enum Field {
     Status,
     /// The second row of the same.
     StatusMore,
+    Cursed,
     MinLen,
     MaxLen,
     MinPoints,
     ValuableCount,
     ValuablePoints,
-    Double,
-    Repeated,
+    MaxConsonants,
+    MaxVowels,
     Start,
     End,
     SameEnds,
     Palindrome,
     Required,
-    MaxConsonants,
-    MaxVowels,
-    Cursed,
+    /// The same letter twice in a row.
+    Adjacent,
+    /// How many letters are repeated, and under it how many times each.
+    Repeated,
+    RepeatTimes,
+    Unique,
     /// The Level tab's, like the three after it: the difficulties, in two rows of tick boxes.
     LevelTier,
     LevelTierMore,
@@ -55,12 +61,12 @@ pub(super) enum Field {
     LevelCurse,
 }
 
-/// How many fields, the first ones, are about a split and shown only in rack mode.
+/// How many fields, the first ones, are the Rack tab's.
 pub(super) const SPLIT_ROWS: usize = 6;
 
-/// The fields in the order the form shows them: what a split is, what a word is, what the
-/// save says of it, how it is spelled, and last whether it is cursed.
-pub(super) const FIELDS: [Field; 30] = [
+/// The fields in the order the form shows them: what a split is, what a word is and what
+/// the save says of it, then how it is spelled: how much of what, and which letters where.
+pub(super) const FIELDS: [Field; 32] = [
     Field::Perfect,
     Field::MinWords,
     Field::MaxWords,
@@ -71,21 +77,23 @@ pub(super) const FIELDS: [Field; 30] = [
     Field::Harvests,
     Field::Status,
     Field::StatusMore,
+    Field::Cursed,
     Field::MinLen,
     Field::MaxLen,
     Field::MinPoints,
     Field::ValuableCount,
     Field::ValuablePoints,
-    Field::Double,
-    Field::Repeated,
+    Field::MaxConsonants,
+    Field::MaxVowels,
     Field::Start,
     Field::End,
     Field::SameEnds,
     Field::Palindrome,
     Field::Required,
-    Field::MaxConsonants,
-    Field::MaxVowels,
-    Field::Cursed,
+    Field::Adjacent,
+    Field::Repeated,
+    Field::RepeatTimes,
+    Field::Unique,
     Field::LevelTier,
     Field::LevelTierMore,
     Field::LevelFaction,
@@ -96,7 +104,7 @@ pub(super) const FIELDS: [Field; 30] = [
 /// How many fields, the last ones, are the Level tab's.
 pub(super) const LEVEL_ROWS: usize = 5;
 
-/// A line of the Level tab.
+/// A line of a tab.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Row {
     Blank,
@@ -116,6 +124,21 @@ impl Row {
             Row::Blank | Row::Heading(_) => None,
         }
     }
+}
+
+/// The Unit tab's fields, top to bottom, a gap between one sort and the next: a
+/// word's own, and the two halves of its spelling.
+pub(super) fn unit_rows() -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (n, field) in FIELDS.iter().enumerate().take(SEARCH_ROWS - LEVEL_ROWS).skip(SPLIT_ROWS) {
+        match field {
+            Field::MinLen => rows.extend([Row::Blank, Row::Heading("Spelling")]),
+            Field::Start => rows.push(Row::Blank),
+            _ => {}
+        }
+        rows.push(Row::Field(n));
+    }
+    rows
 }
 
 /// The Level tab, top to bottom: what kind of level, then the modifiers a
@@ -162,8 +185,10 @@ impl Field {
             Field::MinPoints => "Min letter points",
             Field::ValuableCount => "Valuable letters",
             Field::ValuablePoints => "  each worth at least",
-            Field::Double => "Double letter",
+            Field::Adjacent => "Double letter (like LL)",
             Field::Repeated => "Repeated letters",
+            Field::RepeatTimes => "  times each, at least",
+            Field::Unique => "All unique letters",
             Field::Start => "Starts with",
             Field::End => "Ends with",
             Field::SameEnds => "Same first and last letter",
@@ -189,6 +214,7 @@ impl Field {
             Field::ValuableCount => (0, 5),
             Field::ValuablePoints => (2, 10),
             Field::Repeated => (0, 4),
+            Field::RepeatTimes => (2, 4),
             Field::MaxConsonants | Field::MaxVowels => (0, 10),
             _ => (0, 0),
         }
@@ -221,7 +247,6 @@ enum Value {
     /// Any, or yes.
     Flag(bool),
     Edge(Edge),
-    Double(Double),
     Tri(Tri),
     /// A row of tick boxes holds a value for each: see `Field::ticks`.
     Ticks,
@@ -261,7 +286,6 @@ impl Value {
             }
             Value::Flag(on) => Value::Flag(!on),
             Value::Edge(edge) => Value::Edge(edge.step(up)),
-            Value::Double(double) => Value::Double(double.step(up)),
             Value::Tri(tri) => Value::Tri(tri.step(up)),
             Value::Ticks => self,
         }
@@ -277,7 +301,6 @@ impl Value {
                 _ => return None,
             }),
             Value::Edge(_) => Value::Edge(by_initial(c)?),
-            Value::Double(_) => Value::Double(by_initial(c)?),
             Value::Tri(_) => Value::Tri(by_initial(c)?),
             // Every letter is a value here, so Backspace is "any".
             Value::Letter(_) => Value::Letter(Some(u8::try_from(c).ok().filter(u8::is_ascii_lowercase)?)),
@@ -290,7 +313,6 @@ impl Value {
         Some(match self {
             Value::Flag(_) => Value::Flag(n == 1),
             Value::Edge(_) => Value::Edge(*Edge::ALL.get(n)?),
-            Value::Double(_) => Value::Double(*Double::ALL.get(n)?),
             Value::Tri(_) => Value::Tri(*Tri::ALL.get(n)?),
             // Its tick box: a click on it is any letter again.
             Value::Letter(_) => Value::Letter(None),
@@ -303,7 +325,6 @@ impl Value {
         Some(match self {
             Value::Flag(on) => (vec!["any", "yes"], usize::from(on)),
             Value::Edge(edge) => radio_of(edge),
-            Value::Double(double) => radio_of(double),
             Value::Tri(tri) => radio_of(tri),
             _ => return None,
         })
@@ -369,15 +390,16 @@ impl SearchForm {
 }
 
 impl App {
-    /// The first row of the form shown: the split's fields are left out of word mode.
-    pub(super) fn first_search_row(&self) -> usize {
-        // A split's fields are the word list's alone.
-        if self.split.on && self.scope == super::Scope::Main { 0 } else { SPLIT_ROWS }
+    /// The form's tabs, in order: the Rack tab is there for a search over splits.
+    pub(super) fn search_tabs(&self) -> Vec<Tab> {
+        let rack = self.over_splits(self.scope);
+        [Tab::Unit, Tab::Level].into_iter().chain(rack.then_some(Tab::Rack)).collect()
     }
 
     /// What a field holds now.
     fn value(&self, field: Field) -> Value {
-        let (split, s) = (&self.split.search, self.scoped());
+        let s = self.scoped();
+        let split = &s.split;
         let r = &s.rules;
         match field {
             Field::Perfect => Value::Flag(split.perfect),
@@ -391,8 +413,11 @@ impl App {
             Field::MinPoints => Value::Least(r.min_points),
             Field::ValuableCount => Value::Least(r.valuable_count),
             Field::ValuablePoints => Value::Least(r.valuable_points),
-            Field::Double => Value::Double(r.double),
+            Field::Adjacent => Value::Tri(s.adjacent),
             Field::Repeated => Value::Least(s.repeated),
+            Field::RepeatTimes => Value::Least(s.repeat_times),
+            // The level rule that forbids a repeat asks the same.
+            Field::Unique => Value::Flag(r.double == Double::Forbid),
             Field::Start => Value::Edge(r.start),
             Field::End => Value::Edge(r.end),
             Field::SameEnds => Value::Flag(s.same_ends),
@@ -415,8 +440,8 @@ impl App {
 
     /// Gives a field a value of the kind it holds.
     fn set_value(&mut self, field: Field, value: Value) {
-        let mut split = std::mem::take(&mut self.split.search);
         let s = self.scoped_mut();
+        let split = &mut s.split;
         let r = &mut s.rules;
         match (field, value) {
             (Field::Perfect, Value::Flag(on)) => split.perfect = on,
@@ -430,8 +455,11 @@ impl App {
             (Field::MinPoints, Value::Least(n)) => r.min_points = n,
             (Field::ValuableCount, Value::Least(n)) => r.valuable_count = n,
             (Field::ValuablePoints, Value::Least(n)) => r.valuable_points = n,
-            (Field::Double, Value::Double(double)) => r.double = double,
+            (Field::Adjacent, Value::Tri(tri)) => s.adjacent = tri,
             (Field::Repeated, Value::Least(n)) => s.repeated = n,
+            // Left at the fewest, it is as it began.
+            (Field::RepeatTimes, Value::Least(n)) => s.repeat_times = if n > 2 { n } else { 0 },
+            (Field::Unique, Value::Flag(on)) => r.double = if on { Double::Forbid } else { Double::Any },
             (Field::Start, Value::Edge(edge)) => r.start = edge,
             (Field::End, Value::Edge(edge)) => r.end = edge,
             (Field::SameEnds, Value::Flag(on)) => s.same_ends = on,
@@ -445,7 +473,6 @@ impl App {
             // A value of another kind than the field holds: nothing to give it.
             _ => {}
         }
-        self.split.search = split;
     }
 
     /// Steps a tick box to its next state.
@@ -551,8 +578,9 @@ impl App {
     /// The fields of the tab showing: the first, and one past the last.
     pub(super) fn search_rows(&self) -> (usize, usize) {
         match self.form.tab {
-            Tab::Unit => (self.first_search_row(), SEARCH_ROWS - LEVEL_ROWS),
+            Tab::Unit => (SPLIT_ROWS, SEARCH_ROWS - LEVEL_ROWS),
             Tab::Level => (SEARCH_ROWS - LEVEL_ROWS, SEARCH_ROWS),
+            Tab::Rack => (0, SPLIT_ROWS),
         }
     }
 
@@ -561,11 +589,15 @@ impl App {
         match self.form.tab {
             Tab::Unit => (self.store.search_stats.len(), STAT_COLUMNS),
             Tab::Level => (Mod::all().len(), 1),
+            Tab::Rack => (0, 1),
         }
     }
 
-    /// Keeps the cursor on the tab showing.
+    /// Keeps the cursor on the tab showing, and that a tab there is.
     pub(super) fn keep_search_cursor(&mut self) {
+        if !self.search_tabs().contains(&self.form.tab) {
+            self.form.tab = Tab::Unit;
+        }
         let ((first, end), (cells, _)) = (self.search_rows(), self.search_grid());
         let at = self.form.cursor;
         if !(first..end).contains(&at) && !(SEARCH_ROWS..SEARCH_ROWS + cells).contains(&at) {

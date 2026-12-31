@@ -37,4 +37,4 @@ expression: screen(&mut app)
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 └────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
-                                  Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit
+                           Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit

@@ -2,14 +2,13 @@
 
 use super::field::TextField;
 use super::glyph::{glyph_lines, glyph_small};
-use super::layout::{cells, centered, scrolled, wrap_around};
+use super::layout::{Linked, cells, centered, scrolled};
 use super::table::WordTable;
 use super::theme::{
     self, ORANGE, accent, changed, dim, goal_line, kind_color, marks_line, pane, pct, styled, typing,
 };
 use super::{Action, App, Focus, Pane, Popup, Typed};
 use crate::data::{Counterpart, LOADOUT_MAX, LetterCounts, UnitId};
-use crate::filter::Search;
 use crate::level::Level;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -46,7 +45,7 @@ struct Icon {
 }
 
 /// Under this many columns the panes are stacked.
-const NARROW: u16 = 70;
+pub(super) const NARROW: u16 = 70;
 
 /// The space between two keys of the line of them.
 const KEY_GAP: u16 = 3;
@@ -150,6 +149,7 @@ impl App {
             Button::new("level", "^L", Action::Open(Popup::Level)),
             Button::new("search", "^R", Action::Open(Popup::Search)),
             Button::new("loadout", "^D", Action::Open(Popup::Loadout)),
+            Button::new("options", "^O", Action::Open(Popup::Options)),
             Button::new("help", "^G", Action::Open(Popup::Help)),
         ];
         // A page has nothing to quit to.
@@ -418,10 +418,9 @@ impl App {
 
     /// The advanced search in a few words; `None` when nothing is set.
     fn search_summary(&self) -> Option<String> {
-        let mut parts = if self.split.on { self.split.search.parts() } else { Vec::new() };
-        if self.search != Search::default() {
-            parts.push(self.search.summary());
-        }
+        let mut parts =
+            if self.over_splits(super::Scope::Main) { self.search.split.parts() } else { Vec::new() };
+        parts.extend(self.search.parts());
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 
@@ -503,16 +502,12 @@ impl App {
         // The last line is the word's buttons.
         let [inner, below] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(block.inner(area));
-        let (offset, more) = self.draw_word(f, inner, id, self.detail.offset);
+        let text = self.word_lines(id);
+        let (offset, more) = self.draw_word(f, inner, id, text, self.detail.offset);
         self.detail.offset = offset;
         f.render_widget(block, area);
         theme::scroll_marks(f, area, offset > 0, more);
-        let talents = if self.talents_on { "Talents on" } else { "Talents off" };
-        self.buttons(
-            f,
-            below,
-            &[Button::new("Level", "", Action::LevelOf(id)), Button::new(talents, "", Action::ToggleTalents)],
-        );
+        self.buttons(f, below, &[Button::new("Level", "", Action::LevelOf(id))]);
         // The word itself opens its modal.
         if offset == 0 {
             let width = cells(self.unit(id).word.len());
@@ -537,7 +532,8 @@ impl App {
         lines
     }
 
-    pub(super) fn word_lines(&mut self, id: UnitId) -> Vec<Line<'static>> {
+    /// Everything said of a word. Its goals' levels open as words.
+    pub(super) fn word_lines(&mut self, id: UnitId) -> Linked {
         // The goals that master the word, worked out the first time it is shown.
         let goals = {
             let (db, sem, mastery) = (&self.db, self.index.sem.as_deref(), &self.mastery);
@@ -545,7 +541,7 @@ impl App {
         };
         let u = &self.db[id];
         let label = |text: &str| Span::styled(text.to_string(), dim());
-        let mut lines = self.card_head(id);
+        let mut lines = Linked::from(self.card_head(id));
         if !u.definition.is_empty() {
             lines.push(Line::default());
             lines.push(Line::from(vec![
@@ -555,13 +551,19 @@ impl App {
         }
         if let Some(goals) = goals {
             let done = self.db.save.marks(&u.word).mastery;
-            let ticks =
-                goals.iter().enumerate().filter_map(|(bit, goal)| goal_line(goal, done & (1 << bit) != 0));
-            let ticks: Vec<Line> = ticks.collect();
-            if !ticks.is_empty() {
-                lines.push(Line::default());
-                lines.push(Line::from(label("MASTERY:")));
-                lines.extend(ticks);
+            let mut first = true;
+            for (bit, goal) in goals.iter().enumerate() {
+                let Some(line) = goal_line(goal, done & (1 << bit) != 0) else { continue };
+                if std::mem::take(&mut first) {
+                    lines.push(Line::default());
+                    lines.push(Line::from(label("MASTERY:")));
+                }
+                lines.push(line);
+                // The level is after the tick box, and opens as a word.
+                let level = goal.level.as_deref().unwrap_or_default();
+                if let Some((word, _)) = self.db.get(level) {
+                    lines.link(4, level.len(), Action::Word(word));
+                }
             }
         }
         // What mastery changes: the rows that differ without it, or would with it.
@@ -580,7 +582,7 @@ impl App {
                     Counterpart::Mastered(_) => "WITH MASTERY:",
                     Counterpart::Plain(_) => "WITHOUT MASTERY:",
                 })));
-                lines.extend(changed);
+                lines.lines.extend(changed);
             }
         }
         if let Some(fits) = self.built.fits.get(&id) {
@@ -598,17 +600,17 @@ impl App {
         lines
     }
 
-    /// Draws a word's details in `inner` from row `offset` of them. Returns
-    /// the offset, held to the end of the text, and whether there is more
-    /// text than fits.
+    /// Draws a word's details, `text`, in `inner` from row `offset` of them.
+    /// Returns the offset, held to the end of the text, and whether there is
+    /// more text than fits.
     pub(super) fn draw_word(
         &mut self,
         f: &mut Frame,
         inner: Rect,
         id: UnitId,
+        text: Linked,
         offset: usize,
     ) -> (usize, bool) {
-        let lines = self.word_lines(id);
         let u = &self.db[id];
         // A building's letter sits in the top-right corner, smaller when the
         // box is narrow and gone when it is narrower still; the text wraps around it.
@@ -623,11 +625,14 @@ impl App {
         };
         let (full, height) = (usize::from(inner.width.max(1)), usize::from(inner.height));
         let (taken, icon_rows) = icon.as_ref().map_or((0, 0), |i| (usize::from(i.width) + 1, i.rows.len()));
-        let lines = wrap_around(lines, full.saturating_sub(taken), icon_rows, full);
+        let text = text.wrap(full.saturating_sub(taken), icon_rows, full);
         // Scrolling stops at the end of the wrapped text.
-        let skip = offset.min(lines.len().saturating_sub(height));
-        let more = skip + height < lines.len();
-        f.render_widget(Paragraph::new(lines).scroll((cells(skip), 0)), inner);
+        let skip = offset.min(text.lines.len().saturating_sub(height));
+        let more = skip + height < text.lines.len();
+        for (at, action) in text.hits(inner, skip) {
+            self.hits.add(at, action);
+        }
+        f.render_widget(Paragraph::new(text.lines).scroll((cells(skip), 0)), inner);
         // The letter scrolls away with the text beside it.
         if let Some(icon) = icon {
             let rows: Vec<Line> = icon.rows.into_iter().skip(skip).collect();

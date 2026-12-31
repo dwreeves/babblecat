@@ -2,39 +2,39 @@
 source: src/tui/tests.rs
 expression: screen(&mut app)
 ---
-
-   Rack
                                ┌ Advanced search ─────────────────────────────────────────────────────────────────────┐
-┌ Off by ─┐┌ Pattern ──────────│ Unit   Level                                                                         │──────────────────────────────┐
-│         ││                   │ Kind                            [ ] tower  [ ] harvester  [ ] mod                    │                              │
-└─────────┘└───────────────────│ Harvests                        [✓] wood  [✓] ore  [ ] crystal                       │──────────────────────────────┘
- Level: none                   │ Status                          [ ] known  [ ] unlocked  [ ] favorite                │
- Kind: all   Sort: rating   Sea│                                 [ ] mastered  [ ] partially mastered                 │  Matches: 0
- Used (0):                     │ Min length                      <  4             >                                   │
-┌ Words ───────────────────────│ Max length                      <  any           >                                   │──────────────────────────────┐
-│Word                     Pts R│ Min letter points               <  0             >                                   │                              │
+   Rack                        │ Unit   Level                                                                         │
+                               │ Kind                            [ ] tower  [ ] harvester  [ ] mod                    │
+┌ Off by ─┐┌ Pattern ──────────│ Harvests                        [✓] wood  [✓] ore  [ ] crystal                       │──────────────────────────────┐
+│         ││                   │ Status                          [ ] known  [ ] unlocked  [ ] favorite                │                              │
+└─────────┘└───────────────────│                                 [ ] mastered  [ ] partially mastered                 │──────────────────────────────┘
+ Level: none                   │ Cursed                          (o) any  ( ) yes  ( ) no                             │
+ Kind: all   Sort: rating   Sea│                                                                                      │  Matches: 0
+ Used (0):                     │ Spelling                                                                             │
+┌ Words ───────────────────────│ Min length                      <  4             >                                   │──────────────────────────────┐
+│Word                     Pts R│ Max length                      <  any           >                                   │                              │
+│                              │ Min letter points               <  0             >                                   │                              │
 │                              │ Valuable letters                <  0             >                                   │                              │
 │                              │   each worth at least           <  2             >                                   │                              │
-│                              │ Double letter                   ( ) any  ( ) required  (o) forbidden                 │                              │
-│                              │ Repeated letters                <  0             >                                   │                              │
+│                              │ Max consonants                  <  any           >                                   │                              │
+│                              │ Max vowels                      <  any           >                                   │                              │
+│                              │                                                                                      │                              │
 │                              │ Starts with                     ( ) any  ( ) vowel  (o) consonant                    │                              │
 │                              │ Ends with                       (o) any  ( ) vowel  ( ) consonant                    │                              │
 │                              │ Same first and last letter      (o) any  ( ) yes                                     │                              │
 │                              │ Palindrome                      (o) any  ( ) yes  ( ) no                             │                              │
-│                              │ Includes letter                 <  any           >                                   │                              │
-│                              │ Max consonants                  <  any           >                                   │                              │
-│                              │ Max vowels                      <  any           >                                   │──────────────────────────────┘
-│                              │ Cursed                          (o) any  ( ) yes  ( ) no                             │──────────────────────────────┐
+│                              │ Includes letter                 <  any           >                                   │──────────────────────────────┘
+│                              │ Double letter (like LL)         (o) any  ( ) yes  ( ) no                             │──────────────────────────────┐
+│                              │ Repeated letters                <  0             >                                   │                              │
+│                              │   times each, at least          <  2             >                                   │                              │
+│                              │ All unique letters              ( ) any  (o) yes                                     │                              │
 │                              │                                                                                      │                              │
-│                              │ Improves                                                                             │                              │
+│                              │ Buffs                                                                                │                              │
 │                              │ [ ] Dmg              [ ] Range            [ ] Atk Spd          [ ] HP                │                              │
 │                              │ [ ] Armor            [ ] Harvest          [ ] Hrv Spd          [ ] Hrv Range         │                              │
 │                              │ [ ] Burn Aura        [ ] Multi-Harvest    [✓] Pierce           [ ] Splash            │                              │
 │                              │                                                                                      │                              │
 │                              │ len >= 4 AND doubled = 0 AND first_edge <> 1 AND contains(resources, 'wood') AND     │                              │
 │                              │ contains(resources, 'ore') AND "pierce" > 0                                          │                              │
-│                              │                                                                                      │                              │
-│                              │  Copy ^Y   Reset ^X   Close Esc                                                      │                              │
-│                              └──────────────────────────────────────────────────────────────────────────────────────┘                              │
-└────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
-                                  Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit
+└──────────────────────────────│  Copy ^Y   Reset ^X   Close Esc                                                      │──────────────────────────────┘
+                           Ente└───────────────────────────────────────── ▼ ──────────────────────────────────────────┘uit

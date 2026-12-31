@@ -37,4 +37,4 @@ expression: shown
 │                                                                            ││· known                                                               │
 │                                                                            ││SEMANTIC BONUSES: SOUP (+50%)                                         │
 └────────────────────────────────────────────────────────────────────────────┘└───────────────────────────────── ▼ ──────────────────────────────────┘
-                                  Enter build   ^S word mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit
+                           Enter build   ^S word mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit

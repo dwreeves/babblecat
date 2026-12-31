@@ -130,6 +130,7 @@ fn navigation() -> Vec<(Line<'static>, Option<Action>)> {
             entry("A split's row", "opens the split"),
             entry("\u{2197}", "opens that table larger"),
             entry("Left / Right", "there: back and forward"),
+            entry("Tab", "there: the word's tabs"),
             entry("Wheel", "scrolls what is under it"),
         ]
         .map(plain),

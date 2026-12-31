@@ -3,6 +3,7 @@
 
 use crate::data::{Kind, LetterCounts};
 use crate::level::{Faction, Mod, Tier};
+use crate::split::SplitSearch;
 #[cfg(feature = "native")]
 use clap::ValueEnum;
 use std::collections::{BTreeMap, BTreeSet};
@@ -351,8 +352,12 @@ pub(crate) struct Search {
     pub(crate) max_len: Option<u32>,
     pub(crate) max_consonants: Option<u32>,
     pub(crate) max_vowels: Option<u32>,
-    /// How many different letters must appear at least twice.
+    /// How many different letters must be repeated.
     pub(crate) repeated: u32,
+    /// How many times each of them must appear, at least; twice if it is less.
+    pub(crate) repeat_times: u32,
+    /// The same letter twice in a row: only words with it, or only those without.
+    pub(crate) adjacent: Tri,
     /// First and last letter must match.
     pub(crate) same_ends: bool,
     /// Only cursed words, or only uncursed ones.
@@ -372,6 +377,8 @@ pub(crate) struct Search {
     /// Stats the word must have, by column name.
     pub(crate) stats: Vec<String>,
     pub(crate) level: LevelSearch,
+    /// What a split of the rack must be as a whole. Only a list of splits asks it.
+    pub(crate) split: SplitSearch,
 }
 
 impl Search {
@@ -437,7 +444,8 @@ impl Search {
         }
     }
 
-    pub(crate) fn summary(&self) -> String {
+    /// What is asked of a word, each thing in a few words.
+    pub(crate) fn parts(&self) -> Vec<String> {
         let mut parts = self.rules.parts();
         if let Some(n) = self.max_len {
             parts.push(format!("up to {n} letters"));
@@ -449,12 +457,16 @@ impl Search {
             parts.push(format!("up to {n} vowels"));
         }
         if self.repeated > 0 {
-            parts.push(format!("{} repeated", self.repeated));
+            let times =
+                if self.repeat_times > 2 { format!(" x{}", self.repeat_times) } else { String::new() };
+            parts.push(format!("{} repeated{times}", self.repeated));
         }
         if self.same_ends {
             parts.push("same first and last".into());
         }
-        for (state, name) in [(self.palindrome, "palindrome"), (self.cursed, "cursed")] {
+        let states =
+            [(self.adjacent, "double letter"), (self.palindrome, "palindrome"), (self.cursed, "cursed")];
+        for (state, name) in states {
             match state {
                 Tri::Any => {}
                 Tri::Yes => parts.push(name.into()),
@@ -479,7 +491,7 @@ impl Search {
         if level > 0 {
             parts.push(format!("{level} level mod{}", if level == 1 { "" } else { "s" }));
         }
-        if parts.is_empty() { "none".into() } else { parts.join(", ") }
+        parts
     }
 }
 

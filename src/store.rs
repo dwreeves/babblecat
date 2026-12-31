@@ -19,7 +19,7 @@
 //! expression over the columns of `words`, and the connection is locked down
 //! as well.
 
-use crate::data::{Db, UnitId};
+use crate::data::{Body, Db, Unit, UnitId};
 use crate::filter::{Double, Edge, Filter, LevelSearch, Rules, Search, Sort, Status, Tri, WordKind};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -42,6 +42,9 @@ pub(crate) trait Engine {
     /// Empties `partners`.
     fn clear_partners(&self) -> Result<()>;
 
+    /// Runs statements that find nothing.
+    fn exec(&self, sql: &str) -> Result<()>;
+
     /// The names of the columns of `words`.
     fn columns(&self) -> Result<Vec<String>>;
 
@@ -58,7 +61,7 @@ pub(crate) trait Engine {
 /// Columns of `words` that describe the spelling, for use in a custom condition.
 pub(crate) const SPELLING_COLUMNS: &str = "word, kind ('tower', 'harvester', 'mod'), len, points, rating (points + 1.5 x len), \
      vowels (AEIOU), consonants (not AEIOUY), distinct_vowels, distinct_letters, \
-     doubled (letters used 2+ times), max_repeat, adjacent_double, cursed, palindrome, \
+     doubled (letters used 2+ times), tripled (3+), quadrupled (4+), max_repeat, adjacent_double, cursed, palindrome, \
      favorite, unlocked, known, mastery (from your save), l_a .. l_z (count of each letter), \
      p_1 p_2 p_3 p_4 p_5 p_8 p_10 (letters worth exactly that), p_ge2 .. p_ge10 (letters worth at least that), \
      level_tier, level_faction, level_starts, level_curse, level_mods (of the level a building's word makes)";
@@ -285,12 +288,18 @@ impl Conditions {
             self.push(format!("vowels <= {n}"));
         }
         if s.repeated > 0 {
-            self.push(format!("doubled >= {}", s.repeated));
+            let column = match s.repeat_times {
+                0..=2 => "doubled",
+                3 => "tripled",
+                _ => "quadrupled",
+            };
+            self.push(format!("{column} >= {}", s.repeated));
         }
         if s.same_ends {
             self.push("left(word, 1) = right(word, 1)");
         }
-        for (flag, column) in [(s.palindrome, "palindrome"), (s.cursed, "cursed")] {
+        let flags = [(s.adjacent, "adjacent_double"), (s.palindrome, "palindrome"), (s.cursed, "cursed")];
+        for (flag, column) in flags {
             match flag {
                 Tri::Any => {}
                 Tri::Yes => self.push(column),
@@ -446,6 +455,77 @@ fn effect_columns(db: &Db) -> Vec<String> {
     columns.into_iter().collect()
 }
 
+/// Every stat a word can be filtered or sorted by with `--stat`, in display order.
+fn effect_rows(u: &Unit) -> Vec<(String, f32)> {
+    let mut rows: Vec<(String, f32)> = u.specials.iter().map(|s| (s.name.clone(), s.value)).collect();
+    rows.extend(u.deltas.iter().map(|d| (d.stat.clone(), d.value)));
+    match &u.body {
+        Body::Tower(t) => rows.extend([
+            ("damage".to_string(), t.damage.value),
+            ("range".to_string(), t.range.value),
+            ("health".to_string(), t.health.value),
+            ("armor".to_string(), t.armor.value),
+        ]),
+        Body::Harvester(h) => {
+            rows.extend(h.resources.iter().map(|r| (r.clone(), h.amount.value)));
+            rows.push(("harvest".to_string(), h.amount.value));
+            rows.push(("health".to_string(), h.health.value));
+        }
+        _ => {}
+    }
+    rows
+}
+
+/// A word's numbers in `words`: the base stats in the order of `BASE_STATS`,
+/// but for the last, then `stat_columns`.
+fn stat_cells(u: &Unit, stat_columns: &[String]) -> Vec<Option<f32>> {
+    let change = |names: &[&str]| u.deltas.iter().find(|d| names.contains(&d.stat.as_str())).map(|d| d.value);
+    let mut cells = match &u.body {
+        Body::Tower(t) => vec![
+            Some(t.damage.delta),
+            Some(t.range.delta),
+            Some(t.attack_interval),
+            Some(t.health.delta),
+            Some(t.armor.delta),
+            None,
+            None,
+            None,
+        ],
+        Body::Harvester(h) => vec![
+            None,
+            None,
+            None,
+            Some(h.health.delta),
+            Some(h.armor.delta),
+            Some(h.amount.delta),
+            Some(h.interval.value),
+            Some(h.range.delta),
+        ],
+        _ => vec![
+            change(&["damage"]),
+            change(&["range"]),
+            None,
+            // The game says toughness; a mod that says health means the same.
+            change(&[MOD_HEALTH, "health"]),
+            change(&["armor"]),
+            change(&["harvest_amount"]),
+            None,
+            change(&["harvest_range"]),
+        ],
+    };
+    cells.extend(stat_columns.iter().map(|col| match (&u.body, col.as_str()) {
+        (Body::Tower(_), "attack_speed") | (Body::Harvester(_), "harvest_speed") => u.speed_bonus(),
+        _ => u.specials.iter().find(|s| &s.name == col).map(|s| s.value).or_else(|| change(&[col])),
+    }));
+    cells
+}
+
+/// Numbers as one text for the engine to part, which it does far sooner than
+/// it reads thousands of them written out as SQL.
+fn listed<T>(numbers: impl Iterator<Item = T>, show: impl Fn(T) -> String) -> String {
+    numbers.map(show).collect::<Vec<_>>().join(",")
+}
+
 /// What the word table had to do with the cache this run.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum CacheUse {
@@ -535,6 +615,70 @@ impl Store {
         !self.known_only || marks.known || marks.unlocked
     }
 
+    /// Takes up the stats of `changed` as `db` has them now: buildings that
+    /// have gained their mastered stats or lost them, which differ in nothing
+    /// but numbers already there.
+    pub(crate) fn restate(&self, db: &Db, changed: &[UnitId]) -> Result<()> {
+        // What differs from the other way about, as (id, which, value).
+        let (mut cells, mut effects) = (Vec::new(), Vec::new());
+        for &id in changed {
+            let Some(other) = db.other(id) else { continue };
+            let (now, was) = (&db[id], other.unit());
+            let pairs =
+                stat_cells(now, &self.stat_columns).into_iter().zip(stat_cells(was, &self.stat_columns));
+            cells.extend(
+                (0u32..)
+                    .zip(pairs)
+                    .filter(|(_, (now, was))| now != was)
+                    .filter_map(|(n, (now, _))| Some((id.raw(), n, f64::from(now?)))),
+            );
+            let pairs = effect_rows(now).into_iter().zip(effect_rows(was));
+            effects.extend(
+                (0u32..)
+                    .zip(pairs)
+                    .filter(|(_, (now, was))| now.1 != was.1)
+                    .map(|(n, (now, _))| (id.raw(), n, f64::from(now.1))),
+            );
+        }
+        let load = |rows: &[(u32, u32, f64)]| {
+            format!(
+                "CREATE OR REPLACE TEMP TABLE restated AS SELECT \
+                 unnest(string_split('{}', ',')::UINTEGER[]) AS id, \
+                 unnest(string_split('{}', ',')::UINTEGER[]) AS n, \
+                 unnest(string_split('{}', ',')::DOUBLE[]) AS value",
+                listed(rows.iter(), |row| row.0.to_string()),
+                listed(rows.iter(), |row| row.1.to_string()),
+                listed(rows.iter(), |row| format!("{:?}", row.2)),
+            )
+        };
+        if !cells.is_empty() {
+            let names = BASE_STATS.iter().take(BASE_STATS.len() - 1).copied();
+            let names = names.chain(self.stat_columns.iter().map(String::as_str));
+            let used: HashSet<u32> = cells.iter().map(|cell| cell.1).collect();
+            let columns: Vec<(u32, String)> = (0u32..)
+                .zip(names)
+                .filter(|(n, _)| used.contains(n))
+                .filter_map(|(n, name)| Some((n, column(name)?)))
+                .collect();
+            let set = |(n, name): &(u32, String)| format!("{name} = coalesce(f.c{n}, words.{name})");
+            let pick = |(n, _): &(u32, String)| format!("max(value) FILTER (WHERE n = {n}) AS c{n}");
+            self.engine.exec(&load(&cells))?;
+            self.engine.exec(&format!(
+                "UPDATE words SET {} FROM (SELECT id, {} FROM restated GROUP BY id) f WHERE words.id = f.id",
+                columns.iter().map(set).collect::<Vec<_>>().join(", "),
+                columns.iter().map(pick).collect::<Vec<_>>().join(", "),
+            ))?;
+        }
+        if !effects.is_empty() {
+            self.engine.exec(&load(&effects))?;
+            self.engine.exec(
+                "UPDATE effects SET value = f.value FROM restated f \
+                 WHERE effects.id = f.id AND effects.seq = f.n",
+            )?;
+        }
+        self.engine.exec("DROP TABLE IF EXISTS restated")
+    }
+
     /// Every stat column of `words`, for use in a custom condition.
     pub(crate) fn stat_column_list(&self) -> String {
         let columns = BASE_STATS.into_iter().chain(self.stat_columns.iter().map(String::as_str));
@@ -613,7 +757,7 @@ impl Store {
 mod tests {
     use super::native::load_cache;
     use super::*;
-    use crate::data::{Body, Kind, letter_value};
+    use crate::data::{Kind, MasteryStats, letter_value};
     use crate::filter::{Double, Edge, Resource, Rules, Search, WordKind, rack};
     use crate::testing::{fixture, fixture_semantic, game};
 
@@ -684,6 +828,30 @@ mod tests {
     #[test]
     fn mastered_stats() {
         assert_eq!(condition("multi_harvest > 1.5"), ["soup"]);
+        assert_eq!(condition("health > 200"), Vec::<String>::new());
+    }
+
+    /// The searches follow which buildings have their mastered stats, there and back.
+    #[test]
+    fn restated_stats() {
+        let mut db = fixture();
+        let store = Store::new(&db).unwrap();
+        let rows = |store: &Store| {
+            let names = BASE_STATS.iter().take(BASE_STATS.len() - 1).copied();
+            let names = names.chain(store.stat_columns.iter().map(String::as_str));
+            let stats: String = names.map(|name| format!(", coalesce(\"{name}\", -999)")).collect();
+            let words = store.engine.numbers(&format!("SELECT id::DOUBLE{stats} FROM words ORDER BY id"));
+            let effects = "SELECT id::DOUBLE, seq::DOUBLE, value FROM effects ORDER BY id, seq, stat";
+            (words.unwrap(), store.engine.numbers(effects).unwrap())
+        };
+        let auto = rows(&store);
+        for which in [MasteryStats::All, MasteryStats::None, MasteryStats::Auto] {
+            let changed = db.set_mastery(which);
+            store.restate(&db, &changed).unwrap();
+            // The same as a store made of it from nothing.
+            assert!(rows(&store) == rows(&Store::new(&db).unwrap()), "{which:?}");
+            assert_eq!(rows(&store) == auto, which == MasteryStats::Auto);
+        }
         assert_eq!(condition("health > 200"), Vec::<String>::new());
     }
 
@@ -765,6 +933,26 @@ mod tests {
             ..Filter::default()
         };
         assert_eq!(found(&taken, Sort::Alpha), ["fare", "farm", "fine"]);
+    }
+
+    /// A side quest's letters: so many of them, each so many times, or one twice in a row.
+    #[test]
+    fn repeated_letters() {
+        let asked = |search: Search| {
+            let sql = search_sql(&search);
+            (sql, found(&Filter { search, ..Filter::default() }, Sort::Alpha))
+        };
+        let repeated =
+            |repeated: u32, repeat_times: u32| asked(Search { repeated, repeat_times, ..Search::default() });
+        let both = vec!["banana".to_string(), "drillabilities".to_string()];
+        assert_eq!(repeated(2, 0), ("doubled >= 2".to_string(), both.clone()));
+        assert_eq!(repeated(1, 3), ("tripled >= 1".to_string(), both));
+        assert_eq!(repeated(2, 3).1, ["drillabilities"]);
+        assert_eq!(repeated(1, 4), ("quadrupled >= 1".to_string(), vec!["drillabilities".to_string()]));
+        assert_eq!(repeated(2, 4).1, Vec::<String>::new());
+        let adjacent = |adjacent: Tri| asked(Search { adjacent, ..Search::default() });
+        assert_eq!(adjacent(Tri::Yes), ("adjacent_double".to_string(), vec!["drillabilities".to_string()]));
+        assert_eq!(adjacent(Tri::No).1.len(), fixture().len() - 1);
     }
 
     #[test]

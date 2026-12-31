@@ -1074,7 +1074,8 @@ fn advanced_search_by_mouse() {
     click(&mut app, "] wood");
     click(&mut app, "] ore");
     assert_eq!(app.search.harvests, [Resource::Wood, Resource::Ore]);
-    click(&mut app, ") forbidden");
+    click(&mut app, "All unique letters");
+    press(&mut app, KeyCode::Right);
     assert_eq!(app.search.rules.double, Double::Forbid);
     insta::assert_snapshot!(screen(&mut app));
 
@@ -1152,7 +1153,7 @@ fn advanced_search_under_a_level() {
     assert!(listed(&app).contains(&"retina"));
     ctrl(&mut app, 'r');
     let shown = screen(&mut app);
-    assert!(shown.contains(" Level: ") && shown.contains("len >= 5"), "{shown}");
+    assert!(shown.contains(" Level: ends with vowel") && shown.contains("<  5 "), "{shown}");
     assert_eq!(search_sql(&app.search), "len >= 5");
 }
 
@@ -1356,7 +1357,7 @@ fn short_windows_scroll_the_modals() {
     // The advanced search: the page follows the cursor, and the wheel moves it too.
     ctrl(&mut app, 'r');
     let top = screen_sized(&mut app, 100, 12);
-    assert!(top.contains("\u{25bc}") && top.contains("Reset") && !top.contains("Improves"));
+    assert!(top.contains("\u{25bc}") && top.contains("Reset") && !top.contains("Buffs"));
     let first = search::FIELDS.len() + app.store.search_stats.len();
     for _ in 0..first {
         press(&mut app, KeyCode::Down);
@@ -1364,12 +1365,12 @@ fn short_windows_scroll_the_modals() {
         assert!(shown.contains("Reset"), "{shown}");
     }
     let end = screen_sized(&mut app, 100, 12);
-    assert!(end.contains("Improves") && !end.contains("Min length"), "{end}");
+    assert!(end.contains("Buffs") && !end.contains("Min length"), "{end}");
     for _ in 0..10 {
         wheel(&mut app, MouseEventKind::ScrollUp);
     }
-    assert_eq!(screen_sized(&mut app, 100, 12).replace("Improves", ""), top.replace("Improves", ""));
-    assert!(!screen(&mut app).contains("\u{25bc}"));
+    assert_eq!(screen_sized(&mut app, 100, 12).replace("Buffs", ""), top.replace("Buffs", ""));
+    assert!(!screen_sized(&mut app, 150, 50).contains("\u{25bc}"));
 }
 
 /// The save shows in the list, in Details and in the advanced search.
@@ -1614,6 +1615,8 @@ fn rack_mode() {
     assert!(screen(&mut app).contains("every letter used"));
     type_text(&mut app, "x");
     ctrl(&mut app, 'r');
+    click(&mut app, "Rack");
+    assert_eq!(app.form.tab, search::Tab::Rack);
     hover(&mut app, "Every letter used");
     type_text(&mut app, "y");
     assert!(app.split.rows.is_empty());
@@ -1802,8 +1805,8 @@ fn modal_history_racks_and_tables() {
     // Only the last hundred are kept.
     let modal = app.word.as_mut().unwrap();
     for _ in 0..120 {
-        modal.remember(word::Shown::Word(fry));
-        modal.remember(word::Shown::Word(new));
+        modal.remember(word::Shown::Word(fry, word::Tab::Details));
+        modal.remember(word::Shown::Word(new, word::Tab::Details));
     }
     assert_eq!(modal.place(), (99, 100));
     press(&mut app, KeyCode::Esc);
@@ -1828,13 +1831,13 @@ fn modal_history_racks_and_tables() {
     press(&mut app, KeyCode::Left);
     assert_eq!(shown(&app), Some(soup));
 
-    // The arrow after a table's name opens it larger, as one more place been.
+    // The arrow after a table's name turns the word to that table's tab: the same place been.
     let table = |app: &App| app.word.as_ref().and_then(word::WordModal::table);
     let arrows = find_all(&mut app, "\u{2197}");
     assert_eq!(arrows.len(), 2);
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[0].0, arrows[0].1);
     let larger = screen(&mut app);
-    assert!(app.popup == Some(Popup::Word) && larger.contains(" SOUP - Semantic Bonuses "), "{larger}");
+    assert!(app.popup == Some(Popup::Word) && larger.contains(" SOUP "), "{larger}");
     assert!(larger.contains("Rating") && larger.contains("Playable:") && larger.contains("Back"), "{larger}");
     // On a short screen its arrow is on the modal's frame, under the buttons.
     let short = screen_sized(&mut app, 150, 9);
@@ -1857,11 +1860,32 @@ fn modal_history_racks_and_tables() {
     press(&mut app, KeyCode::Enter);
     let first = shown(&app).unwrap();
     assert!(app.unit(first).kind().is_mod());
-    // Back is the table, its cursor where it was; back again the word it came from.
+    // Back is the table, its cursor where it was, and the first place been.
     press(&mut app, KeyCode::Left);
     assert_eq!(table(&app), Some((word::TableKind::Bonuses, soup, 0)));
-    press(&mut app, KeyCode::Left);
+    assert_eq!(app.word.as_ref().unwrap().place(), (0, 2));
+    // The tabs turn the word: by a click, or with Tab round and round.
+    click(&mut app, "Rack splits");
+    assert_eq!(table(&app), Some((word::TableKind::Splits, soup, 0)));
+    press(&mut app, KeyCode::Tab);
+    let level = screen(&mut app);
+    assert!(level.contains("Level Preview") && level.contains("Load level Enter"), "{level}");
+    assert!(!level.contains("Unlocks this building"), "{level}");
+    press(&mut app, KeyCode::Tab);
     assert_eq!(shown(&app), Some(soup));
+    assert_eq!(app.word.as_ref().unwrap().place(), (0, 2));
+    // Too narrow for the tables beside the details, they are in their tabs alone.
+    let narrow = screen_sized(&mut app, 60, 40);
+    assert!(narrow.contains("Rack splits   Level") && !narrow.contains("\u{2197}"), "{narrow}");
+    // The level's tab loads it into the level's own modal.
+    press(&mut app, KeyCode::BackTab);
+    click(&mut app, "Load level");
+    assert_eq!((app.popup, app.level_modal.input.as_str()), (Some(Popup::Level), "SOUP"));
+    // There the building it unlocks opens as a word, and closes back onto the level.
+    click(&mut app, "Unlocks this building:");
+    assert_eq!(shown(&app), Some(soup));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.popup, Some(Popup::Level));
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.popup, None);
 
@@ -1874,9 +1898,11 @@ fn modal_history_racks_and_tables() {
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[0].0, arrows[0].1);
     assert_eq!(shown(&app), Some(soup));
     press(&mut app, KeyCode::Esc);
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[1].0, arrows[1].1);
+    // The cell after the arrow is the arrow's too.
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[1].0 + 1, arrows[1].1);
     let larger = screen(&mut app);
-    assert!(larger.contains(" SOUP - Rack splits ") && larger.contains("Total: 1"), "{larger}");
+    assert!(larger.contains(" SOUP ") && larger.contains("Total: 1"), "{larger}");
+    assert_eq!(table(&app), Some((word::TableKind::Splits, soup, 0)));
     assert_eq!(app.word.as_ref().unwrap().place(), (0, 1));
     // A click on a word of the row opens the split, not the word.
     let (column, row) = find_all(&mut app, "SOUP FRY NEW").pop().unwrap();
@@ -1890,6 +1916,37 @@ fn modal_history_racks_and_tables() {
     assert!(screen(&mut app).contains(" Rack split "));
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.popup, None);
+
+    // A table of splits has the Rack tab in its search, and what is asked there is its own.
+    let arrows = find_all(&mut app, "\u{2197}");
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[1].0, arrows[1].1);
+    ctrl(&mut app, 'r');
+    click(&mut app, "Rack");
+    hover(&mut app, "Min towers");
+    type_text(&mut app, "1");
+    press(&mut app, KeyCode::Esc);
+    assert!(screen(&mut app).contains("No splits."));
+    assert_eq!(app.search, Search::default());
+    // A table of bonuses has none.
+    press(&mut app, KeyCode::Esc);
+    app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    let arrows = find_all(&mut app, "\u{2197}");
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), arrows[1].0, arrows[1].1);
+    ctrl(&mut app, 'r');
+    assert!(!app.search_tabs().contains(&search::Tab::Rack));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    // The word list's search is over splits while the box under Details shows them.
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    ctrl(&mut app, 'r');
+    click(&mut app, "Rack");
+    hover(&mut app, "Min towers");
+    type_text(&mut app, "1");
+    press(&mut app, KeyCode::Esc);
+    let asked = screen(&mut app);
+    assert!(asked.contains("Search: 1+ towers") && asked.contains("No splits."), "{asked}");
+    app.search = Search::default();
+    app.refresh();
 }
 
 /// Rack mode's boxes ask for a word of the split, a word can be locked into
@@ -2008,7 +2065,7 @@ fn mastery_in_details() {
     let mut app = fixture_app();
     let mut details = |word: &str| -> String {
         let id = id_of(&app, word);
-        let lines: Vec<String> = app.word_lines(id).iter().map(ToString::to_string).collect();
+        let lines: Vec<String> = app.word_lines(id).lines.iter().map(ToString::to_string).collect();
         lines.join("\n")
     };
     let shown = details("soup");
@@ -2045,7 +2102,17 @@ fn talents() {
     assert_ne!(card(&app), plain);
     press(&mut app, KeyCode::Enter);
     assert!(!app.talents_on && card(&app) == plain);
+    // Which is one of the options, and kept like them.
+    let off = app.take_options().unwrap();
+    let mut next = fixture_app();
+    next.set_options(&off);
+    assert!(!next.talents_on);
+    ctrl(&mut next, 'o');
+    assert!(screen(&mut next).contains("Talents ") && screen(&mut next).contains("[\u{2713}] Off"));
+    click(&mut next, "[ ] On");
+    assert!(next.talents_on);
     press(&mut app, KeyCode::Enter);
+    assert!(app.talents_on && app.take_options().is_some());
     ctrl(&mut app, 'x');
     assert_eq!(app.talents, crate::data::Talents::default());
     // Tab is the communal talents, picked and dropped and counted nowhere.
@@ -2076,6 +2143,49 @@ fn talents() {
     assert!(!next.grid && next.grid_used);
     next.set_options("not options");
     assert!(!next.grid);
+}
+
+/// Options: the stats are as if every building were mastered, or none, and
+/// only the stats: what the save says of a word shows as it did.
+#[test]
+fn mastery_stats() {
+    let mut app = fixture_app();
+    let (soup, stone) = (app.db.get("soup").unwrap().0, app.db.get("stone").unwrap().0);
+    let card = |app: &mut App, id| {
+        app.word_lines(id).lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+    };
+    let (mastered, partly) = (card(&mut app, soup), card(&mut app, stone));
+    assert!(
+        mastered.contains("WITHOUT MASTERY:") && partly.contains("WITH MASTERY:"),
+        "{mastered}\n{partly}"
+    );
+    ctrl(&mut app, 'o');
+    let options = screen(&mut app);
+    assert!(options.contains("Mastery stats") && options.contains("[\u{2713}] Auto"), "{options}");
+    click(&mut app, "[ ] All");
+    assert_eq!((app.mastery_stats, app.list.error.clone()), (MasteryStats::All, None));
+    assert!(screen(&mut app).contains("[\u{2713}] All"));
+    let (all, kept) = (card(&mut app, stone), app.take_options().unwrap());
+    assert!(all.contains("WITHOUT MASTERY:") && all.contains("partially mastered"), "{all}");
+    assert_eq!(card(&mut app, soup), mastered);
+    app.perform(Action::Mastery(MasteryStats::None));
+    let none = card(&mut app, soup);
+    assert!(none.contains("WITH MASTERY:") && none.contains("\u{2b51} mastered"), "{none}");
+    assert_eq!(card(&mut app, stone), partly);
+    // A goal's level opens as a word.
+    press(&mut app, KeyCode::Esc);
+    let goals = app.goals.get(&stone).cloned().flatten().unwrap();
+    let level = goals.iter().find_map(|goal| goal.level.clone()).unwrap();
+    app.perform(Action::Word(stone));
+    click(&mut app, &format!(" {level}  "));
+    let opened = app.word.as_ref().and_then(word::WordModal::unit).map(|id| app.db[id].word.to_uppercase());
+    assert_eq!((app.popup, opened), (Some(Popup::Word), Some(level)));
+    // Kept, and taken up again.
+    let mut next = fixture_app();
+    next.set_options(&kept);
+    assert_eq!((next.mastery_stats, card(&mut next, stone)), (MasteryStats::All, all));
+    next.set_options("{}");
+    assert_eq!(next.mastery_stats, MasteryStats::All);
 }
 
 #[test]
@@ -2166,7 +2276,7 @@ fn searching_for_levels() {
     press(&mut app, KeyCode::Char('d'));
     assert!(app.search_text().contains("level_curse = 'D'"));
     // The word list's line says how much is asked of the level; a click on the tick is any letter again.
-    assert_eq!(app.search.summary(), "1 level mod");
+    assert_eq!(app.search.parts(), ["1 level mod"]);
     let (column, row) = find(&mut app, "X% of drawn tiles become  <");
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column - 3, row);
     assert_eq!(app.search.level.curse, None);

@@ -28,7 +28,31 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 use std::path::Path;
 
+/// Which buildings have the stats mastery gives.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) enum MasteryStats {
+    /// The ones the save says are mastered.
+    #[default]
+    Auto,
+    /// Every one that can be mastered.
+    All,
+    None,
+}
+
+impl MasteryStats {
+    pub(crate) const ALL: [MasteryStats; 3] = [MasteryStats::Auto, MasteryStats::All, MasteryStats::None];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            MasteryStats::Auto => "Auto",
+            MasteryStats::All => "All",
+            MasteryStats::None => "None",
+        }
+    }
+}
+
 /// Every playable word, with the word lists that change how the game treats some of them.
+#[derive(Clone)]
 pub(crate) struct Db {
     units: Vec<Unit>,
     /// Lowercase word -> its id.
@@ -41,8 +65,8 @@ pub(crate) struct Db {
     /// What the player has done, as of this start.
     pub(crate) save: Save,
     pub(crate) paths: GamePaths,
-    /// The buildings the save says are mastered, as they are without that:
-    /// `units` holds them with it.
+    /// The buildings that have their mastered stats, as they are without
+    /// them: `units` holds them with. See `set_mastery`.
     plain: HashMap<UnitId, Unit>,
 }
 
@@ -191,6 +215,11 @@ impl Counterpart {
     }
 }
 
+/// Whether the game lets a word be mastered: a building of three letters or more that isn't cursed.
+fn can_master(cursed: &HashSet<String>, unit: &Unit) -> bool {
+    unit.word.len() >= 3 && unit.kind().is_building() && !cursed.contains(&unit.word)
+}
+
 impl Db {
     pub(crate) fn load(paths: GamePaths) -> Result<Db> {
         let dir = &paths.streaming;
@@ -253,10 +282,10 @@ impl Db {
         Ok(Db::assemble(units, blacklisted, cursed, noun_mods, save, paths))
     }
 
-    /// The database of words already made: gives the mastered buildings of
-    /// `save` their mastery and keeps them as they were without it.
+    /// The database of words already made, the mastered buildings of `save`
+    /// with their mastery.
     pub(crate) fn assemble(
-        mut units: Vec<Unit>,
+        units: Vec<Unit>,
         blacklisted: usize,
         cursed: HashSet<String>,
         noun_mods: HashSet<String>,
@@ -268,21 +297,40 @@ impl Db {
             .enumerate()
             .filter_map(|(n, unit)| Some((unit.word.clone(), UnitId::from_index(n)?)))
             .collect();
-        // A mastered building is the stronger one wherever it is shown or searched.
-        let mut plain = HashMap::new();
-        for (n, unit) in units.iter_mut().enumerate() {
-            let mastered = save.marks(&unit.word).mastery == crate::level::MASTERED;
-            if !mastered || cursed.contains(&unit.word) {
-                continue;
-            }
-            if let (Some(id), Some(better)) = (UnitId::from_index(n), unit.mastered()) {
-                plain.insert(id, std::mem::replace(unit, better));
-            }
-        }
-        Db { units, index, blacklisted, cursed, noun_mods, save, paths, plain }
+        let mut db = Db { units, index, blacklisted, cursed, noun_mods, save, paths, plain: HashMap::new() };
+        db.set_mastery(MasteryStats::Auto);
+        db
     }
 
-    /// The buildings the save says are mastered.
+    /// Gives the buildings `which` says their mastered stats, and the rest
+    /// their own: a building is the one or the other wherever it is shown or
+    /// searched. Returns the buildings this changed.
+    pub(crate) fn set_mastery(&mut self, which: MasteryStats) -> Vec<UnitId> {
+        let Db { units, plain, cursed, save, .. } = self;
+        let mut changed = Vec::new();
+        for (n, unit) in units.iter_mut().enumerate() {
+            let Some(id) = UnitId::from_index(n) else { continue };
+            let with = match which {
+                MasteryStats::Auto => save.marks(&unit.word).mastery == crate::level::MASTERED,
+                MasteryStats::All => true,
+                MasteryStats::None => false,
+            };
+            let with = with && can_master(cursed, unit);
+            if with == plain.contains_key(&id) {
+                continue;
+            }
+            let other = if with { unit.mastered() } else { plain.remove(&id) };
+            let Some(other) = other else { continue };
+            let was = std::mem::replace(unit, other);
+            if with {
+                plain.insert(id, was);
+            }
+            changed.push(id);
+        }
+        changed
+    }
+
+    /// The buildings that have their mastered stats.
     pub(crate) fn mastered(&self) -> impl Iterator<Item = UnitId> + '_ {
         self.plain.keys().copied()
     }
@@ -292,16 +340,15 @@ impl Db {
         self.plain.get(&id).unwrap_or(&self[id])
     }
 
-    /// A word's stats the other way about: a mastered building without its
-    /// mastery, and one that can still be mastered with it. `None` for a
-    /// word that can't be mastered.
+    /// A word's stats the other way about: without mastery if it has its
+    /// mastered stats, and with if it has not. `None` for a word that can't
+    /// be mastered.
     pub(crate) fn other(&self, id: UnitId) -> Option<Counterpart> {
         if let Some(plain) = self.plain.get(&id) {
             return Some(Counterpart::Plain(plain.clone()));
         }
         let unit = &self[id];
-        let can = unit.word.len() >= 3 && !self.cursed.contains(&unit.word);
-        unit.mastered().filter(|_| can).map(Counterpart::Mastered)
+        unit.mastered().filter(|_| can_master(&self.cursed, unit)).map(Counterpart::Mastered)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -431,6 +478,29 @@ mod tests {
         // No mastery for a modifier or a cursed word.
         assert!(db.other(db.get("fry").unwrap().0).is_none());
         assert!(db.other(db.get("dire").unwrap().0).is_none());
+    }
+
+    /// The stats can be everything's mastered ones, or nothing's, whatever the save says.
+    #[test]
+    fn mastery_stats() {
+        let mut db = fixture();
+        let health = |db: &Db, word: &str| match &db.get(word).unwrap().1.body {
+            Body::Tower(t) => t.health.value,
+            _ => panic!(),
+        };
+        let (stone, soup) = (db.get("stone").unwrap().0, db.get("soup").unwrap().0);
+        let all = db.set_mastery(MasteryStats::All);
+        assert!(all.contains(&stone) && !all.contains(&soup));
+        assert!(all.iter().all(|&id| db[id].kind().is_building() && !db.cursed.contains(&db[id].word)));
+        assert!((health(&db, "stone") - 212.0).abs() < 0.001);
+        assert!(matches!(db.other(stone), Some(Counterpart::Plain(_))));
+        assert!(db.set_mastery(MasteryStats::All).is_empty());
+        let none = db.set_mastery(MasteryStats::None);
+        assert_eq!(none.len(), all.len() + 1);
+        assert!((health(&db, "stone") - 180.0).abs() < 0.001);
+        assert!(matches!(db.other(soup), Some(Counterpart::Mastered(_))));
+        assert_eq!((db.mastered().count(), db.save.marks("soup").mastery), (0, 7));
+        assert_eq!(db.set_mastery(MasteryStats::Auto), [soup]);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! they are kept in between runs, and the searches of a terminal.
 
 use super::{
-    CacheUse, Engine, LETTER_VALUES, MOD_HEALTH, VOWELS, column, effect_columns, letter_column, literal, site,
+    BASE_STATS, CacheUse, Engine, LETTER_VALUES, VOWELS, column, effect_columns, effect_rows, letter_column,
+    literal, site, stat_cells,
 };
 use crate::data::{Body, Db, FileStamp, Unit, UnitId, letter_value};
 use crate::level::Level;
@@ -37,6 +38,11 @@ impl Engine for Native {
 
     fn clear_partners(&self) -> Result<()> {
         self.0.execute_batch("DELETE FROM partners")?;
+        Ok(())
+    }
+
+    fn exec(&self, sql: &str) -> Result<()> {
+        self.0.execute_batch(sql)?;
         Ok(())
     }
 
@@ -204,27 +210,6 @@ pub(super) fn edge_code(c: u8) -> i8 {
     }
 }
 
-/// Every stat a word can be filtered or sorted by with `--stat`, in display order.
-pub(super) fn effect_rows(u: &Unit) -> Vec<(String, f32)> {
-    let mut rows: Vec<(String, f32)> = u.specials.iter().map(|s| (s.name.clone(), s.value)).collect();
-    rows.extend(u.deltas.iter().map(|d| (d.stat.clone(), d.value)));
-    match &u.body {
-        Body::Tower(t) => rows.extend([
-            ("damage".to_string(), t.damage.value),
-            ("range".to_string(), t.range.value),
-            ("health".to_string(), t.health.value),
-            ("armor".to_string(), t.armor.value),
-        ]),
-        Body::Harvester(h) => {
-            rows.extend(h.resources.iter().map(|r| (r.clone(), h.amount.value)));
-            rows.push(("harvest".to_string(), h.amount.value));
-            rows.push(("health".to_string(), h.health.value));
-        }
-        _ => {}
-    }
-    rows
-}
-
 pub(super) fn create_tables(conn: &Connection, stat_columns: &[String]) -> Result<()> {
     let mut letters: Vec<String> = ('a'..='z').map(|l| format!("{} UTINYINT", letter_column(l))).collect();
     letters.extend(LETTER_VALUES.iter().map(|v| format!("p_{v} UTINYINT")));
@@ -235,7 +220,7 @@ pub(super) fn create_tables(conn: &Connection, stat_columns: &[String]) -> Resul
         "CREATE TABLE words (
              id UINTEGER, word VARCHAR, kind VARCHAR, len INTEGER, points INTEGER, rating DOUBLE,
              vowels INTEGER, consonants INTEGER, distinct_vowels INTEGER, distinct_letters INTEGER,
-             doubled INTEGER, max_repeat INTEGER, adjacent_double BOOLEAN, cursed BOOLEAN, palindrome BOOLEAN,
+             doubled INTEGER, tripled INTEGER, quadrupled INTEGER, max_repeat INTEGER, adjacent_double BOOLEAN, cursed BOOLEAN, palindrome BOOLEAN,
              first_edge TINYINT, last_edge TINYINT, {},
              damage DOUBLE, \"range\" DOUBLE, attack_interval DOUBLE, health DOUBLE, armor DOUBLE,
              harvest_amount DOUBLE, harvest_interval DOUBLE, harvest_range DOUBLE, resources VARCHAR,
@@ -437,6 +422,8 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
         int(VOWELS.iter().filter(|&&v| counts.get(v) > 0).count()),
         int(counts.counts().filter(|&n| n > 0).count()),
         int(counts.counts().filter(|&n| n > 1).count()),
+        int(counts.counts().filter(|&n| n > 2).count()),
+        int(counts.counts().filter(|&n| n > 3).count()),
         int(usize::from(counts.counts().max().unwrap_or(0))),
         Value::Boolean(letters.windows(2).any(|pair| pair.first() == pair.last())),
         Value::Boolean(db.cursed.contains(&u.word)),
@@ -451,45 +438,12 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
     };
     row.extend(LETTER_VALUES.iter().map(|&v| worth(v..=v)));
     row.extend((2..=10).map(|v| worth(v..=u32::MAX)));
-    let change = |names: &[&str]| u.deltas.iter().find(|d| names.contains(&d.stat.as_str())).map(|d| d.value);
-    let delta = |name: &str| change(&[name]).map_or(Value::Null, double);
-    // In the order of `BASE_STATS`.
-    match &u.body {
-        Body::Tower(t) => row.extend([
-            double(t.damage.delta),
-            double(t.range.delta),
-            double(t.attack_interval),
-            double(t.health.delta),
-            double(t.armor.delta),
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-        ]),
-        Body::Harvester(h) => row.extend([
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            double(h.health.delta),
-            double(h.armor.delta),
-            double(h.amount.delta),
-            double(h.interval.value),
-            double(h.range.delta),
-            Value::Text(h.resources.join("+")),
-        ]),
-        _ => row.extend([
-            delta("damage"),
-            delta("range"),
-            Value::Null,
-            // The game says toughness; a mod that says health means the same.
-            change(&[MOD_HEALTH, "health"]).map_or(Value::Null, double),
-            delta("armor"),
-            delta("harvest_amount"),
-            Value::Null,
-            delta("harvest_range"),
-            Value::Null,
-        ]),
-    }
+    let mut cells = stat_cells(u, stat_columns).into_iter().map(|cell| cell.map_or(Value::Null, double));
+    row.extend(cells.by_ref().take(BASE_STATS.len() - 1));
+    row.push(match &u.body {
+        Body::Harvester(h) => Value::Text(h.resources.join("+")),
+        _ => Value::Null,
+    });
     // The level the word makes, if it makes one: its modifiers by name, each between spaces.
     if db.level_problem(&u.word).is_none() {
         let level = Level::of(&u.word);
@@ -506,12 +460,6 @@ pub(super) fn word_row(db: &Db, id: UnitId, u: &Unit, stat_columns: &[String]) -
     } else {
         row.extend([Value::Null, Value::Null, Value::Null, Value::Null, Value::Null]);
     }
-    for col in stat_columns {
-        let v = match (&u.body, col.as_str()) {
-            (Body::Tower(_), "attack_speed") | (Body::Harvester(_), "harvest_speed") => u.speed_bonus(),
-            _ => u.specials.iter().find(|s| &s.name == col).map(|s| s.value).or_else(|| change(&[col])),
-        };
-        row.push(v.map_or(Value::Null, double));
-    }
+    row.extend(cells);
     row
 }

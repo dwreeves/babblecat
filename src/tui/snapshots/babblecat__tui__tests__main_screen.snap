@@ -22,7 +22,7 @@ expression: screen(&mut app)
 │                                                                            ││SPECIAL:  Multi-Harvest 1.54                          ▓▓▓▓▓▓▓▓        │
 │                                                                            ││♥ favorite  ● unlocked  ⭑ mastered                                    │
 │                                                                            ││                                                                      │
-│                                                                            ││ Level   Talents on                                                   │
+│                                                                            ││ Level                                                                │
 │                                                                            │└───────────────────────────────── ▼ ──────────────────────────────────┘
 │                                                                            │┌ Semantic Bonuses  Splits ↗ ──────────────────────────────────────────┐
 │                                                                            ││Word                     Pts Rating Bonus Status     Stats            │
@@ -37,4 +37,4 @@ expression: screen(&mut app)
 │                                                                            ││                                                                      │
 │                                                                            ││                                                                      │
 └────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────┘
-                                  Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit
+                           Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit

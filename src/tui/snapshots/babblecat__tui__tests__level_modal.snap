@@ -37,4 +37,4 @@ expression: shown
 │           │                                                                                                                            │           │
 │           │  Load Enter   Clear level ^X   Loadout ^D   Talents ^Y   Close Esc                                                         │           │
 └───────────└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘───────────┘
-                                  Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^G help   ^Q quit
+                           Enter build   ^S rack mode   ^L level   ^R search   ^D loadout   ^O options   ^G help   ^Q quit

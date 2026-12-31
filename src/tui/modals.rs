@@ -92,44 +92,44 @@ impl App {
             inner.width.saturating_sub(2),
             inner.height.saturating_sub(5),
         );
-        let unit = self.db.get(&level.word).map(|(_, unit)| unit);
-        let preview = level_preview(&level, unit, page.width);
-        // Scrolling stops at the end of the preview.
-        let hidden = preview.area.height.saturating_sub(page.height);
-        let skip = self.level_modal.offset.min(hidden);
+        let unlocks = self.db.get(&level.word);
+        let preview = LevelPreview::new(&level, unlocks.map(|(_, unit)| unit), page.width);
+        let (skip, more) = preview.show(f, page, self.level_modal.offset);
         self.level_modal.offset = skip;
-        let screen = f.buffer_mut();
-        for (from, to) in (skip..preview.area.height).zip(page.top()..page.bottom()) {
-            for (x, column) in (page.left()..page.right()).enumerate() {
-                if let (Some(cell), Some(shown)) =
-                    (preview.cell((cells(x), from)), screen.cell_mut((column, to)))
-                {
-                    *shown = cell.clone();
-                }
-            }
+        // The building it unlocks opens as a word.
+        if let (Some((id, _)), Some(card)) = (unlocks, preview.card) {
+            let (top, bottom) = (card.y.max(skip), card.bottom().min(skip + page.height));
+            let at = Rect::new(page.x + card.x, page.y + top.saturating_sub(skip), card.width, 0);
+            let at = Rect { height: bottom.saturating_sub(top), ..at };
+            self.hits.add(at.intersection(page), Action::Word(id));
         }
-        theme::modal_marks(f, theme::around(inner), skip > 0, skip < hidden);
+        theme::modal_marks(f, theme::around(inner), skip > 0, more);
     }
 
     pub(super) fn draw_search(&mut self, f: &mut Frame) {
-        let tab = self.form.tab;
         self.keep_search_cursor();
-        let ((first, end), (grid, across)) = (self.search_rows(), self.search_grid());
+        let tab = self.form.tab;
+        let (grid, across) = self.search_grid();
         let stat_rows = cells(grid.div_ceil(across));
         // The rules of the level loaded are a word's business, not a level's.
         let level = self.level.as_ref().filter(|l| l.rules != Rules::default()).map(|l| l.rules.summary());
         let rules = if level.is_some() { 2 } else { 0 };
         let level = level.filter(|_| tab == search::Tab::Unit);
         let top = if level.is_some() { 2 } else { 0 };
-        let fields = cells(end - first);
+        // Either tab is one list: the Level tab's has its tick boxes in it, the Unit tab's above them.
+        let list = match tab {
+            search::Tab::Unit => search::unit_rows(),
+            search::Tab::Level => search::level_rows(),
+            search::Tab::Rack => (0..search::SPLIT_ROWS).map(search::Row::Field).collect(),
+        };
+        let unit = tab == search::Tab::Unit;
+        let fields = cells(list.len());
         // The page: the fields, the stats and the search as text. The buttons stay put below it.
         let (stats_at, sql_at) = (top + fields + 2, top + fields + stat_rows + 3);
-        // The Level tab is one list, and its page as long as that.
-        let list = if tab == search::Tab::Level { search::level_rows() } else { Vec::new() };
-        let sql_at = if list.is_empty() { sql_at } else { cells(list.len()) + 1 };
+        let sql_at = if unit { sql_at } else { fields + 1 };
         let rows = sql_at + 3;
         // The modal is as tall as a word's side needs, whichever tab shows: the other scrolls.
-        let words = cells(SEARCH_ROWS - search::LEVEL_ROWS - self.first_search_row());
+        let words = cells(search::unit_rows().len());
         let stats = cells(self.store.search_stats.len().div_ceil(STAT_COLUMNS));
         let title = match self.scope {
             Scope::Main => " Advanced search ",
@@ -137,8 +137,14 @@ impl App {
             Scope::Page => " Advanced search: this page ",
         };
         let inner = self.modal(f, title.into(), 88, words + stats + rules + 10);
-        let tabs = [("Unit", search::Tab::Unit), ("Level", search::Tab::Level)];
-        self.tabs(f, inner, &tabs.map(|(name, of)| (name, of == tab, Action::SearchTab(of))));
+        let name = |of: search::Tab| match of {
+            search::Tab::Unit => "Unit",
+            search::Tab::Level => "Level",
+            search::Tab::Rack => "Rack",
+        };
+        let tabs: Vec<_> =
+            self.search_tabs().into_iter().map(|of| (name(of), of == tab, Action::SearchTab(of))).collect();
+        self.tabs(f, inner, &tabs);
         // The marks of more above and below go on the modal's own edge, over the tabs.
         let frame = theme::around(inner);
         let inner = Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner };
@@ -148,9 +154,9 @@ impl App {
         if self.form.shown != Some(at) {
             let listed = list.iter().position(|row| row.cursor() == Some(at));
             let row = match (listed, at.checked_sub(SEARCH_ROWS)) {
-                (Some(row), _) => cells(row),
+                (Some(row), _) => top + cells(row),
                 (None, Some(stat)) => stats_at + cells(stat / across),
-                (None, None) => top + cells(at.saturating_sub(first)),
+                (None, None) => top,
             };
             self.form.offset = scrolled(self.form.offset, usize::from(row), usize::from(area.height));
             self.form.shown = Some(at);
@@ -164,7 +170,7 @@ impl App {
             let line = Line::from(vec![Span::styled(" Level: ", dim()), Span::styled(rules, changed())]);
             f.render_widget(Paragraph::new(line), at);
         }
-        for (row, y) in list.iter().zip(0..) {
+        for (row, y) in list.iter().zip(top..) {
             let Some(at) = page.row(y) else { continue };
             match *row {
                 search::Row::Blank => {}
@@ -179,14 +185,9 @@ impl App {
                 search::Row::Mod(n) => self.draw_level_mod(f, at, n),
             }
         }
-        if list.is_empty() {
-            for ((row, &field), y) in FIELDS.iter().enumerate().take(end).skip(first).zip(top..) {
-                if let Some(at) = page.row(y) {
-                    self.draw_search_field(f, at, row, field);
-                }
-            }
+        if unit {
             if let Some(at) = page.row(stats_at - 1) {
-                f.render_widget(Paragraph::new(" Improves").style(dim()), at);
+                f.render_widget(Paragraph::new(" Buffs").style(dim()), at);
             }
             self.draw_stat_grid(f, page, stats_at);
         }
@@ -310,7 +311,7 @@ impl App {
     }
 
     pub(super) fn draw_options(&mut self, f: &mut Frame) {
-        let inner = self.modal(f, " Options ".into(), 44, 16);
+        let inner = self.modal(f, " Options ".into(), 44, 25);
         let line = |y: u16| Rect::new(inner.x + 1, y, inner.width.saturating_sub(1), 1).intersection(inner);
         let view = |grid: bool| if grid { "Grid" } else { "Table" };
         // Each is one of a few, under the name of what it is of.
@@ -320,6 +321,8 @@ impl App {
                 Action::LoadoutGrid(grid) => ("Loadout", grid == self.grid, view(grid)),
                 Action::UsedGrid(grid) => ("Used words", grid == self.grid_used, view(grid)),
                 Action::Look(look) => ("Rack", look == self.rack_look, look.label()),
+                Action::Mastery(which) => ("Mastery stats", which == self.mastery_stats, which.label()),
+                Action::TalentsStats(on) => ("Talents", on == self.talents_on, if on { "On" } else { "Off" }),
                 _ => continue,
             };
             if of != last {
@@ -425,7 +428,8 @@ impl App {
             if self.used_modal.detail.unit != Some(id) {
                 self.used_modal.detail = Detail { unit: Some(id), ..Detail::default() };
             }
-            let (offset, more) = self.draw_word(f, within, id, self.used_modal.detail.offset);
+            let text = self.word_lines(id);
+            let (offset, more) = self.draw_word(f, within, id, text, self.used_modal.detail.offset);
             self.used_modal.detail.offset = offset;
             theme::scroll_marks(f, side, offset > 0, more);
         }
@@ -516,32 +520,64 @@ impl App {
     }
 }
 
-/// The level's preview at its full height, to be shown a window at a time.
-fn level_preview(level: &Level, unlocks: Option<&Unit>, width: u16) -> Buffer {
-    let summary = level_summary(level, width);
-    let definition = unlocks.filter(|unit| !unit.definition.is_empty()).map(|unit| {
-        let line = Line::from(vec![
-            Span::raw("Definition: "),
-            Span::styled(format!("({}) ", unit.pos), dim().add_modifier(Modifier::ITALIC)),
-            Span::raw(unit.definition.clone()),
-        ]);
-        let full = usize::from(width);
-        wrap_around(vec![line], full, 0, full)
-    });
-    let top = cells(summary.len());
-    let card = if unlocks.is_some() { CARD_ROWS } else { 0 };
-    let below = definition.as_ref().map_or(0, |lines| 1 + cells(lines.len()));
-    let area = Rect::new(0, 0, width, top + card + below);
-    let mut buffer = Buffer::empty(area);
-    Paragraph::new(summary).render(Rect { height: top, ..area }, &mut buffer);
-    if let Some(unit) = unlocks {
-        draw_unlocked_building(&mut buffer, Rect::new(0, top, width.min(72), card), unit);
+/// A level's preview at its full height, to be shown a window at a time.
+pub(super) struct LevelPreview {
+    buffer: Buffer,
+    /// Where in it the card of the building the level unlocks is.
+    card: Option<Rect>,
+}
+
+impl LevelPreview {
+    /// The preview of `level`; with `unlocks`, the building it unlocks under it.
+    pub(super) fn new(level: &Level, unlocks: Option<&Unit>, width: u16) -> LevelPreview {
+        let summary = level_summary(level, width);
+        let definition = unlocks.filter(|unit| !unit.definition.is_empty()).map(|unit| {
+            let line = Line::from(vec![
+                Span::raw("Definition: "),
+                Span::styled(format!("({}) ", unit.pos), dim().add_modifier(Modifier::ITALIC)),
+                Span::raw(unit.definition.clone()),
+            ]);
+            let full = usize::from(width);
+            wrap_around(vec![line], full, 0, full)
+        });
+        let top = cells(summary.len());
+        let card = unlocks.map(|unit| (Rect::new(0, top, width.min(72), CARD_ROWS), unit));
+        let below = definition.as_ref().map_or(0, |lines| 1 + cells(lines.len()));
+        let under = top + card.map_or(0, |(card, _)| card.height);
+        let area = Rect::new(0, 0, width, under + below);
+        let mut buffer = Buffer::empty(area);
+        Paragraph::new(summary).render(Rect { height: top, ..area }, &mut buffer);
+        if let Some((card, unit)) = card {
+            draw_unlocked_building(&mut buffer, card, unit);
+        }
+        if let Some(lines) = definition {
+            let rest = Rect::new(0, under + 1, width, cells(lines.len()));
+            Paragraph::new(lines).render(rest, &mut buffer);
+        }
+        LevelPreview { buffer, card: card.map(|(card, _)| card) }
     }
-    if let Some(lines) = definition {
-        let rest = Rect::new(0, top + card + 1, width, cells(lines.len()));
-        Paragraph::new(lines).render(rest, &mut buffer);
+
+    pub(super) fn rows(&self) -> u16 {
+        self.buffer.area.height
     }
-    buffer
+
+    /// Shows it in `page` from its row `skip`. Returns the row it is shown
+    /// from, held to its end, and whether there is more below.
+    pub(super) fn show(&self, f: &mut Frame, page: Rect, skip: u16) -> (u16, bool) {
+        let hidden = self.rows().saturating_sub(page.height);
+        let skip = skip.min(hidden);
+        let screen = f.buffer_mut();
+        for (from, to) in (skip..self.rows()).zip(page.top()..page.bottom()) {
+            for (x, column) in (page.left()..page.right()).enumerate() {
+                if let (Some(cell), Some(shown)) =
+                    (self.buffer.cell((cells(x), from)), screen.cell_mut((column, to)))
+                {
+                    *shown = cell.clone();
+                }
+            }
+        }
+        (skip, skip < hidden)
+    }
 }
 
 /// The level's name in block letters, its difficulty line and its modifiers.

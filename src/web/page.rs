@@ -97,6 +97,10 @@ impl Engine for Duck {
         exec("DELETE FROM partners").map_err(js)
     }
 
+    fn exec(&self, sql: &str) -> Result<()> {
+        exec(sql).map_err(js)
+    }
+
     fn columns(&self) -> Result<Vec<String>> {
         columns().map_err(js)
     }

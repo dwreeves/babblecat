@@ -7,7 +7,7 @@ use super::word::TableKind;
 use super::{Action, App, Ask, Focus, OPTIONS, Pane, Popup, SORTS, Scope, Step, loadout};
 use crate::data::{Communal, LOADOUT_MAX, Talents};
 use crate::filter::Search;
-use crate::split::{SplitSearch, SplitSort};
+use crate::split::SplitSort;
 use crate::term::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 use std::io;
@@ -196,6 +196,10 @@ impl App {
             Action::StatToggle(i) => self.toggle_stat(i),
             Action::UsedGrid(grid) => (self.grid_used, self.options_changed) = (grid, true),
             Action::Look(look) => (self.rack_look, self.options_changed) = (look, true),
+            Action::Mastery(which) => {
+                self.set_mastery_stats(which);
+                self.options_changed = true;
+            }
             Action::LoadoutGrid(grid) => (self.grid, self.options_changed) = (grid, true),
             Action::SwapView if self.on_loadout() => self.perform(Action::LoadoutGrid(!self.grid)),
             Action::SwapView => self.perform(Action::UsedGrid(!self.grid_used)),
@@ -213,7 +217,8 @@ impl App {
                     (*slot, self.talent_cursor) = (pick, row);
                 }
             }
-            Action::ToggleTalents => self.talents_on = !self.talents_on,
+            Action::ToggleTalents => self.perform(Action::TalentsStats(!self.talents_on)),
+            Action::TalentsStats(on) => (self.talents_on, self.options_changed) = (on, true),
             Action::TalentsClear => self.talents = Talents::default(),
             Action::TalentsReset => self.talents = self.db.save.talents,
             Action::Communal(at) => {
@@ -230,9 +235,6 @@ impl App {
             }
             Action::SearchReset => {
                 *self.scoped_mut() = Search::default();
-                if self.scope == Scope::Main {
-                    self.split.search = SplitSearch::default();
-                }
                 self.search_changed();
             }
             Action::LevelLoad => {
@@ -310,6 +312,7 @@ impl App {
             Action::Rack(rows, n) => self.open_rack(rows, n),
             Action::History(step) => self.history_step(step),
             Action::Table(kind, id) => self.open_table(kind, id),
+            Action::WordTab(tab) => self.turn(tab),
         }
     }
 
@@ -506,9 +509,11 @@ impl App {
             return self.perform(Action::SearchReset);
         }
         if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
-            let other =
-                if self.form.tab == search::Tab::Unit { search::Tab::Level } else { search::Tab::Unit };
-            return self.perform(Action::SearchTab(other));
+            let tabs = self.search_tabs();
+            let at = tabs.iter().position(|tab| *tab == self.form.tab).unwrap_or(0);
+            // Round and round.
+            let to = (at + if code == KeyCode::Tab { 1 } else { tabs.len() - 1 }) % tabs.len();
+            return self.perform(Action::SearchTab(tabs.get(to).copied().unwrap_or_default()));
         }
         self.keep_search_cursor();
         // The Level tab is one list, its fields among its tick boxes.
