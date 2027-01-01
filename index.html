@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>babblecat</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        /* A finger's drag is the page's to read: it scrolls the pane under it. */
+        touch-action: none;
+        background: #0f172a;
+        color: #e2e8f0;
+        font-family: "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+        font-size: 14px;
+      }
+      #status {
+        position: fixed;
+        top: 1em;
+        left: 1em;
+      }
+      /* The grid's own: it empties this whenever the window changes, so nothing else lives in it. */
+      #screen {
+        height: 100%;
+        cursor: default;
+        user-select: none;
+      }
+      /* What a phone's keyboard types into: out of sight, and of a size no browser zooms in on. */
+      #keys {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        border: 0;
+        opacity: 0;
+        font-size: 16px;
+        pointer-events: none;
+      }
+      #keyboard {
+        display: none;
+        position: fixed;
+        right: 8px;
+        bottom: 8px;
+        padding: 6px 12px;
+        border: 0;
+        border-radius: 6px;
+        background: #cbd5e1;
+        color: #0f172a;
+        font: inherit;
+        font-size: 20px;
+        opacity: 0.85;
+      }
+      @media (pointer: coarse) {
+        #keyboard {
+          display: block;
+        }
+      }
+      /* The grid's rows, and the row ratzilla measures a cell with: the page's own type. */
+      pre {
+        margin: 0;
+        font: inherit;
+      }
+    </style>
+    <!-- DuckDB's WebAssembly build and its glue: `npm run bundle` makes both. -->
+    <link rel="icon" href="./favicon-345ded73e036e97b.svg" integrity="sha384-umB4+abv+NETKU0JqSlQXJ1wvAG0920YgkSqKDJjWOcU66Uj3J4cv9OF+Nw+EE6N"/>
+    
+    
+    <script type="module" src="duck.bundle.js"></script>
+    
+<script type="module">
+import init, * as bindings from './babblecat-ae852aceae4e7e31.js';
+
+window.wasmBindings = bindings;
+
+let wasm;
+try {
+
+    wasm = await init({ module_or_path: './babblecat-4ce41355653f50fc_bg.wasm' });
+} catch (error) {
+    dispatchEvent(new CustomEvent("TrunkApplicationStartupFailed", {detail: {error}}));
+    throw error;
+}
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+  <link rel="modulepreload" href="./babblecat-ae852aceae4e7e31.js" crossorigin="anonymous" integrity="sha384-ZyS+IqHDgJW0NJqeDjokHRvZ5RjbxN4k3BBg6wHgjdhIcXek7CnZ3sHp/2SjyqvG"><link rel="preload" href="./babblecat-4ce41355653f50fc_bg.wasm" crossorigin="anonymous" integrity="sha384-s/YQuqQpJH01Yr1pr6/lIbqfsx6XTxwnFtxKiq5S/WtTBw7X+8Lvaf+47BZb/jB1" as="fetch" type="application/wasm"></head>
+  <body>
+    <div id="screen"></div>
+    <div id="status">Loading babblecat...</div>
+    <input id="keys" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
+    <button id="keyboard" type="button" aria-label="Keyboard">&#x2328;</button>
+    <script>
+      const keys = document.getElementById("keys");
+      const button = document.getElementById("keyboard");
+      // The button stays out of the keyboard's way of taking focus back.
+      button.addEventListener("click", () => {
+        if (document.activeElement === keys) keys.blur();
+        else keys.focus();
+      });
+      // A press anywhere else leaves the keyboard up.
+      window.addEventListener("mousedown", (event) => {
+        if (event.target.id !== "keyboard") event.preventDefault();
+      });
+      // A phone's keyboard covers the page without resizing it: only this says so.
+      if (window.visualViewport) {
+        // The button rides above the keyboard, not under it.
+        const lift = () => {
+          const covered = window.innerHeight - visualViewport.height - visualViewport.offsetTop;
+          button.style.bottom = `${Math.max(0, covered) + 8}px`;
+        };
+        visualViewport.addEventListener("scroll", lift);
+        visualViewport.addEventListener("resize", () => {
+          lift();
+          window.dispatchEvent(new Event("resize"));
+        });
+      }
+    </script>
+  </body>
+</html>
