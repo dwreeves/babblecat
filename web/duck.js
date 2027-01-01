@@ -36,6 +36,7 @@ window.babblecatDuck = {
     conn.query("ATTACH 'site.duckdb' AS site (READ_ONLY)");
     conn.query("CREATE TABLE memory.words AS SELECT * FROM site.words");
     conn.query("CREATE TABLE memory.effects AS SELECT * FROM site.effects");
+    conn.query("CREATE TABLE memory.goals AS SELECT * FROM site.goals");
     // The rest is read once, straight from the file: see `done`.
     conn.query("USE site");
     this.db = db;

@@ -8,7 +8,7 @@
 
 use super::draw::Button;
 use super::draw::NARROW;
-use super::layout::scrolled;
+use super::layout::{Linked, scrolled};
 use super::modals::LevelPreview;
 use super::partners::Partners;
 use super::split::{Beside, page_of};
@@ -17,7 +17,7 @@ use super::theme::{self, dim};
 use super::{Action, App, Pane, Popup, Step};
 use crate::data::UnitId;
 use crate::filter::Search;
-use crate::level::Level;
+use crate::level::{GoalKind, Level};
 use crate::split::Split;
 use crate::store::search_sql;
 use crate::term::KeyCode;
@@ -464,15 +464,67 @@ impl App {
         }
     }
 
-    /// The level a word makes, as its preview, and under it the way to load
-    /// it. Returns the first row shown and whether there is more below.
+    /// The words whose mastery has a goal on the level `unit` makes, as the
+    /// lines that say so: each word opens. While the goals are still being
+    /// worked out, how far that has got.
+    fn mastered_on(&mut self, unit: UnitId) -> Linked {
+        let heading = |rest: String| Line::from(Span::styled(format!("MASTERY FOR:{rest}"), dim()));
+        let mut lines = Linked::from(Vec::new());
+        // The store is given the goals once the worker has them.
+        if !self.goals_kept
+            && let Some(goals) = self.index.goals()
+        {
+            self.goals_kept = self.store.set_goals(goals).is_ok();
+        }
+        if !self.goals_kept {
+            if let Some(done) = self.index.finding_goals(self.db.len()) {
+                lines.push(heading(format!(" {done}%")));
+            }
+            return lines;
+        }
+        let (db, store) = (&self.db, &self.store);
+        let on = self.goals_on.entry(unit).or_insert_with(|| store.goals_on(db, unit));
+        let mut words: Vec<(&str, UnitId, usize)> =
+            on.iter().map(|&(id, bit)| (self.db[id].word.as_str(), id, bit)).collect();
+        words.sort_unstable();
+        if !words.is_empty() {
+            lines.push(heading(String::new()));
+        }
+        for (word, id, bit) in words {
+            let kind = GoalKind::of(word).get(bit).copied().unwrap_or(GoalKind::Solo);
+            let done = self.db.save.marks(word).mastery & (1 << bit) != 0;
+            lines.push(theme::goal_line(word.to_uppercase(), kind, done));
+            lines.link(theme::GOAL_NAME, word.len(), Action::Word(id));
+        }
+        lines
+    }
+
+    /// The level a word makes, as its preview, then the words it is a mastery
+    /// goal of, and under it all the way to load it. Returns the first row
+    /// shown and whether there is more below.
     fn draw_word_level(&mut self, f: &mut Frame, area: Rect, unit: UnitId, offset: usize) -> (usize, bool) {
         self.scrolls.add(area, Pane::WordDetail);
         let word = self.unit(unit).word.clone();
-        let preview = LevelPreview::new(&Level::of(&word), None, area.width);
+        let mut preview = LevelPreview::new(&Level::of(&word), None, area.width);
+        let mastered = self.mastered_on(unit);
+        let links = (!mastered.lines.is_empty()).then(|| {
+            // An empty row after them keeps the button clear of the last.
+            let rows = mastered.lines.iter().cloned().chain([Line::default()]).collect();
+            let top = preview.append(rows);
+            (top, mastered)
+        });
         // The last rows are the button's.
         let page = Rect { height: area.height.saturating_sub(2), ..area };
         let (skip, more) = preview.show(f, page, u16::try_from(offset).unwrap_or(u16::MAX));
+        if let Some((top, mastered)) = links {
+            let shown = Rect { y: page.y + top.saturating_sub(skip), ..page };
+            let hidden = usize::from(skip.saturating_sub(top));
+            for (at, action) in mastered.hits(shown.intersection(page), hidden) {
+                if !at.is_empty() {
+                    self.hits.add(at, action);
+                }
+            }
+        }
         let under =
             Rect::new(area.x, page.y + preview.rows().saturating_sub(skip).min(page.height), area.width, 1);
         let load = Button::new("Load level", "Enter", Action::LevelOf(unit));

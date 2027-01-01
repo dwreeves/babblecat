@@ -7,7 +7,7 @@
 use super::Engine;
 use crate::data::{
     Body, Communal, Db, Delta, GamePaths, Harvester, Kind, LetterCounts, Marks, Measure, Op, Rgb, Save,
-    Special, Talents, Tower, Unit, word_points,
+    Special, Talents, Tower, Unit, UnitId, word_points,
 };
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
@@ -221,6 +221,16 @@ pub(crate) fn read_db(engine: &dyn Engine) -> Result<Db> {
 }
 
 /// One of the semantic assets; empty if the site has none.
+/// The words the `goals` table says have a goal on `level`, each with which
+/// of its three goals, in the words' order. None if the table can't be asked.
+pub(super) fn goals_on(engine: &dyn Engine, db: &Db, level: UnitId) -> Vec<(UnitId, usize)> {
+    let sql =
+        format!("SELECT id::DOUBLE, seq::DOUBLE FROM goals WHERE level = {} ORDER BY id, seq", level.raw());
+    let found = engine.numbers(&sql).unwrap_or_default();
+    let word = |n: f64| db.id(u32::try_from(whole(n)).ok()?);
+    found.as_chunks::<2>().0.iter().filter_map(|&[id, seq]| Some((word(id)?, whole(seq)))).collect()
+}
+
 pub(crate) fn asset(engine: &dyn Engine, name: &str) -> Result<Vec<u8>> {
     engine
         .blob(&format!("SELECT data FROM assets WHERE name = '{name}'"))
@@ -267,7 +277,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("babblecat-site-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("words.duckdb");
-        write_file(&db, &file, &[(VECTORS, vec![1, 2, 3])]).unwrap();
+        let sem = std::sync::Arc::new(crate::testing::fixture_semantic(&db));
+        let goals = crate::level::Mastery::new(&db, Some(sem)).all(&db, &Default::default());
+        write_file(&db, &file, &[(VECTORS, vec![1, 2, 3])], goals.as_deref()).unwrap();
         let engine = open_file(&file).unwrap();
         let read = read_db(&engine).unwrap();
         assert_eq!(read.len(), db.len());
@@ -280,6 +292,10 @@ mod tests {
         }
         assert_eq!(asset(&engine, VECTORS).unwrap(), vec![1, 2, 3]);
         assert!(asset(&engine, BARE).unwrap().is_empty());
+        let goals = goals.unwrap();
+        let on = |level: UnitId| goals_on(&engine, &read, level).len();
+        assert_eq!(read.iter().map(|(level, _)| on(level)).sum::<usize>(), goals.len());
+        assert!(!goals.is_empty());
         drop(engine);
         std::fs::remove_dir_all(&dir).ok();
     }

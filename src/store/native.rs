@@ -6,12 +6,12 @@ use super::{
     literal, site, stat_cells,
 };
 use crate::data::{Body, Db, FileStamp, Unit, UnitId, letter_value};
-use crate::level::Level;
+use crate::level::{GoalRow, Level};
 use anyhow::{Context, Result};
 use duckdb::types::Value;
 use duckdb::{Connection, appender_params_from_iter, params, params_from_iter};
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `DuckDB` in this process.
 pub(super) struct Native(Connection);
@@ -34,6 +34,10 @@ impl Engine for Native {
         }
         table.flush()?;
         Ok(())
+    }
+
+    fn add_goals(&self, rows: &[GoalRow]) -> Result<()> {
+        append_goals(&self.0, rows)
     }
 
     fn clear_partners(&self) -> Result<()> {
@@ -84,16 +88,25 @@ impl Engine for Native {
     }
 }
 
+/// Where the cache is; `None` when it is off.
+fn cache_file(db: &Db) -> Option<PathBuf> {
+    Some(db.paths.cache.as_ref()?.join("words.duckdb"))
+}
+
 /// The tables of the game as it is installed, through the cache, with what the save says.
 pub(super) fn open(db: &Db) -> Result<(Native, CacheUse)> {
     let stat_columns = effect_columns(db);
-    let file = db.paths.cache.as_ref().map(|dir| dir.join("words.duckdb"));
-    let key = cache_key(db);
+    let file = cache_file(db);
+    let (key, goals_key) = (cache_key(db), goals_key(db));
     let (conn, cache) = match file.as_deref().and_then(|file| load_cache(file, &key)) {
         Some(conn) => (conn, CacheUse::Loaded),
         None => {
             let conn = build(db, &stat_columns)?;
-            let cache = match file.as_deref().map(|file| write_cache(&conn, file, &key)) {
+            // The goals of a cache for another program, but these game files, are still good.
+            if let Some(file) = &file {
+                carry_goals(&conn, file, &goals_key);
+            }
+            let cache = match file.as_deref().map(|file| write_cache(&conn, file, &key, &goals_key)) {
                 None => CacheUse::Off,
                 Some(Ok(())) => CacheUse::Written,
                 Some(Err(e)) => CacheUse::Failed(format!("{e:#}")),
@@ -102,6 +115,7 @@ pub(super) fn open(db: &Db) -> Result<(Native, CacheUse)> {
         }
     };
     conn.execute_batch(CREATE_PARTNERS)?;
+    conn.execute_batch(CREATE_GOALS)?;
     add_mastery(&conn, db, &stat_columns)?;
     add_marks(&conn, db)?;
     // The condition box is typed SQL: keep it away from files and settings.
@@ -112,10 +126,18 @@ pub(super) fn open(db: &Db) -> Result<(Native, CacheUse)> {
 /// Writes the game to a database file of its own, for a page: `words` and
 /// `effects` with what `db`'s save says of each word (nothing, if it has no
 /// save), and the tables `site` reads the words themselves back from.
-/// `assets` are the semantic data, by name.
-pub(crate) fn write_file(db: &Db, file: &Path, assets: &[(&str, Vec<u8>)]) -> Result<()> {
+/// `assets` are the semantic data, by name, and `goals` every word's mastery
+/// goals, which come of it.
+pub(crate) fn write_file(
+    db: &Db,
+    file: &Path,
+    assets: &[(&str, Vec<u8>)],
+    goals: Option<&[GoalRow]>,
+) -> Result<()> {
     let stat_columns = effect_columns(db);
     let conn = build(db, &stat_columns)?;
+    conn.execute_batch(CREATE_GOALS)?;
+    append_goals(&conn, goals.unwrap_or_default())?;
     add_mastery(&conn, db, &stat_columns)?;
     add_marks(&conn, db)?;
     add_site_tables(&conn, db, assets)?;
@@ -123,7 +145,7 @@ pub(crate) fn write_file(db: &Db, file: &Path, assets: &[(&str, Vec<u8>)]) -> Re
     let path = file.to_str().context("the file's name is not text")?;
     // In the oldest format still written, which DuckDB's WebAssembly build is sure to read.
     conn.execute_batch(&format!("ATTACH {} AS site (STORAGE_VERSION 'v1.0.0')", literal(path)))?;
-    for table in CACHED_TABLES.into_iter().chain(SITE_TABLES) {
+    for table in CACHED_TABLES.into_iter().chain([GOALS]).chain(SITE_TABLES) {
         conn.execute_batch(&format!("CREATE TABLE site.{table} AS SELECT * FROM {table}"))?;
     }
     conn.execute_batch("DETACH site")?;
@@ -236,6 +258,36 @@ pub(super) fn create_tables(conn: &Connection, stat_columns: &[String]) -> Resul
 /// The tables built from the game files, which the cache holds.
 pub(super) const CACHED_TABLES: [&str; 2] = ["words", "effects"];
 
+/// The table of mastery goals: a word, which of its three goals, and the
+/// goal's level. They take a while to work out, so a cache is written
+/// without them and given them later: see `keep_goals`.
+const GOALS: &str = "goals";
+
+/// Makes `goals` where there is none: a run always has the table, empty
+/// until the goals have been worked out.
+const CREATE_GOALS: &str = "CREATE TABLE IF NOT EXISTS goals (id UINTEGER, seq UINTEGER, level UINTEGER)";
+
+fn append_goals(conn: &Connection, goals: &[GoalRow]) -> Result<()> {
+    let mut rows = conn.appender(GOALS)?;
+    for (id, seq, level) in goals {
+        rows.append_row(params![id, seq, level])?;
+    }
+    rows.flush()?;
+    Ok(())
+}
+
+/// Adds the goals to the cache, for the next run to find there. Nothing is
+/// kept with the cache off; a cache that is by now for other game files is
+/// left alone.
+pub(crate) fn keep_goals(db: &Db, goals: &[GoalRow]) -> Result<()> {
+    let Some(file) = cache_file(db) else { return Ok(()) };
+    let conn = Connection::open(file)?;
+    let key: String = conn.query_row("SELECT key FROM cache_key", [], |row| row.get(0))?;
+    anyhow::ensure!(key == cache_key(db), "the cache is for other game files");
+    conn.execute_batch(&format!("DROP TABLE IF EXISTS {GOALS}; {CREATE_GOALS}"))?;
+    append_goals(&conn, goals)
+}
+
 /// The table of partner lists, which belongs to the run and is never cached.
 pub(super) const CREATE_PARTNERS: &str =
     "CREATE TABLE partners (owner UINTEGER, id UINTEGER, fraction DOUBLE)";
@@ -311,16 +363,41 @@ pub(super) fn add_marks(conn: &Connection, db: &Db) -> Result<()> {
     Ok(())
 }
 
+fn stamp(path: &Path) -> String {
+    let FileStamp { len, modified } = FileStamp::of(path);
+    format!("{len}:{modified}")
+}
+
+/// What a cache's goals must have been worked out from to be used: these
+/// game files, each as its size and modification time, by whatever program.
+/// The number is for the day the goals are worked out another way.
+pub(super) fn goals_key(db: &Db) -> String {
+    let files = ["units.json", "balance.json", "blacklist.txt", "cursed_words.txt", "definitions.json"];
+    let mut key = vec!["goals 1".to_string()];
+    key.extend(files.map(|file| stamp(&db.paths.streaming.join(file))));
+    // The semantic data, which the goals come of.
+    key.push(stamp(&db.paths.resources));
+    key.join("|")
+}
+
+/// Takes the goals out of the cache file as it is, if they are for `key`.
+pub(super) fn carry_goals(conn: &Connection, file: &Path, key: &str) {
+    let Some(path) = file.to_str().filter(|_| file.is_file()) else { return };
+    if conn.execute_batch(&format!("ATTACH {} AS old (READ_ONLY)", literal(path))).is_err() {
+        return;
+    }
+    let found: Option<String> = conn.query_row("SELECT key FROM old.goals_key", [], |row| row.get(0)).ok();
+    if found.as_deref() == Some(key) {
+        conn.execute_batch(&format!("CREATE TABLE {GOALS} AS SELECT * FROM old.{GOALS}")).ok();
+    }
+    conn.execute_batch("DETACH old").ok();
+}
+
 /// What a cache file must have been built from to be used: this program and
 /// these game files, each as its size and modification time.
 pub(super) fn cache_key(db: &Db) -> String {
-    let stamp = |path: &Path| {
-        let FileStamp { len, modified } = FileStamp::of(path);
-        format!("{len}:{modified}")
-    };
     let mut key = vec![std::env::current_exe().map_or_else(|_| "?".to_string(), |exe| stamp(&exe))];
-    let files = ["units.json", "balance.json", "blacklist.txt", "cursed_words.txt", "definitions.json"];
-    key.extend(files.map(|file| stamp(&db.paths.streaming.join(file))));
+    key.push(goals_key(db));
     key.join("|")
 }
 
@@ -358,13 +435,15 @@ pub(super) fn load_cache(file: &Path, key: &str) -> Option<Connection> {
     for table in CACHED_TABLES {
         conn.execute_batch(&format!("CREATE TABLE {table} AS SELECT * FROM cache.{table}")).ok()?;
     }
+    // The goals too, if they have been worked out since the cache was written.
+    conn.execute_batch(&format!("CREATE TABLE {GOALS} AS SELECT * FROM cache.{GOALS}")).ok();
     conn.execute_batch("DETACH cache").ok()?;
     Some(conn)
 }
 
 /// Writes the tables to the cache file: to a file of this process's own
 /// first, then renamed into place, so no run ever reads half a cache.
-pub(super) fn write_cache(conn: &Connection, file: &Path, key: &str) -> Result<()> {
+pub(super) fn write_cache(conn: &Connection, file: &Path, key: &str, goals_key: &str) -> Result<()> {
     let dir = file.parent().context("the cache file has no folder")?;
     std::fs::create_dir_all(dir)?;
     let partial = dir.join(format!("words.{}.partial", std::process::id()));
@@ -378,6 +457,12 @@ pub(super) fn write_cache(conn: &Connection, file: &Path, key: &str) -> Result<(
                 conn.execute_batch(&format!("CREATE TABLE cache.{table} AS SELECT * FROM {table}"))?;
             }
             conn.execute_batch(&format!("CREATE TABLE cache.cache_key AS SELECT {} AS key", literal(key)))?;
+            conn.execute_batch(&format!(
+                "CREATE TABLE cache.goals_key AS SELECT {} AS key",
+                literal(goals_key)
+            ))?;
+            // The goals, where they have been worked out already.
+            conn.execute_batch(&format!("CREATE TABLE cache.{GOALS} AS SELECT * FROM {GOALS}")).ok();
             Ok(())
         })();
         conn.execute_batch("DETACH cache")?;

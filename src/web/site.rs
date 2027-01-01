@@ -2,6 +2,7 @@
 
 use super::WORDS;
 use crate::data::{Db, GamePaths};
+use crate::level::Mastery;
 use crate::semantic::{Progress, Semantic};
 use crate::store::{self, site};
 use anyhow::{Context, Result, bail};
@@ -9,6 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 /// What `babblecat web` was asked for.
 pub(crate) struct Options {
@@ -89,12 +91,13 @@ fn build_page(web: &Path, out: &Path) -> Result<()> {
 /// Writes the one file the page reads: the words, what `db`'s save says of
 /// them if it has one, and the semantic data out of the game's assets.
 fn write_data(db: &Db, file: &Path) -> Result<()> {
-    let mut assets = Vec::new();
+    let (mut assets, mut goals) = (Vec::new(), None);
     match Semantic::export_assets(db) {
         Ok([vectors, bare, pairs]) => {
-            let thresholds = Semantic::load(db)?
-                .thresholds(db, &Progress::default())
-                .context("the semantic index was not built")?;
+            let sem = Arc::new(Semantic::load(db)?);
+            let thresholds =
+                sem.thresholds(db, &Progress::default()).context("the semantic index was not built")?;
+            goals = Mastery::new(db, Some(sem)).all(db, &Progress::default());
             assets = vec![
                 (site::VECTORS, vectors),
                 (site::BARE, bare),
@@ -107,7 +110,7 @@ fn write_data(db: &Db, file: &Path) -> Result<()> {
     }
     // The database is written plain, then packed: it is most of what a visitor downloads.
     let plain = file.with_extension("");
-    store::write_file(db, &plain, &assets)?;
+    store::write_file(db, &plain, &assets, goals.as_deref())?;
     let mut packed = flate2::write::GzEncoder::new(
         std::io::BufWriter::new(std::fs::File::create(file)?),
         flate2::Compression::best(),

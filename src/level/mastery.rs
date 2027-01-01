@@ -8,8 +8,10 @@
 
 use super::random::{rng, stable_seed};
 use super::{Level, Tier, round_to_int};
-use crate::data::Db;
-use crate::semantic::{Semantic, Similarities};
+use crate::data::{Db, UnitId};
+use crate::semantic::{Progress, Semantic, Similarities};
+use rayon::prelude::*;
+use std::sync::Arc;
 
 /// What a mastery value is when every goal is done.
 pub(crate) const MASTERED: u8 = 7;
@@ -38,6 +40,12 @@ pub(crate) struct Goal {
 pub(crate) struct Mastery {
     /// Lowercase, in byte order, one list for each tier.
     tiers: Vec<Vec<String>>,
+    /// What says which words mean something similar. Without it the levels
+    /// are picked as the game would pick them without it, which are not the
+    /// ones it shows.
+    sem: Option<Arc<Semantic>>,
+    /// Where in `sem` the vector of each word of `tiers` is.
+    rows: Vec<Vec<Option<u32>>>,
 }
 
 /// Whether the game lets a word be mastered: a building that isn't cursed.
@@ -83,7 +91,7 @@ fn playable(level: &str, word: &str) -> bool {
 }
 
 impl Mastery {
-    pub(crate) fn new(db: &Db) -> Mastery {
+    pub(crate) fn new(db: &Db, sem: Option<Arc<Semantic>>) -> Mastery {
         let mut tiers = vec![Vec::new(); Tier::ALL.len()];
         for unit in db.units().filter(|unit| is_level_word(db, &unit.word)) {
             if let Some(list) = tiers.get_mut(Tier::of_word(&unit.word).index()) {
@@ -93,26 +101,27 @@ impl Mastery {
         for list in &mut tiers {
             list.sort_unstable();
         }
-        Mastery { tiers }
+        let row = |word: &String| sem.as_ref().and_then(|sem| sem.row(word));
+        let rows = tiers.iter().map(|list| list.iter().map(row).collect()).collect();
+        Mastery { tiers, sem, rows }
     }
 
     fn tier_words(&self, tier: Tier) -> &[String] {
         self.tiers.get(tier.index()).map_or(&[], Vec::as_slice)
     }
 
+    fn tier_rows(&self, tier: Tier) -> &[Option<u32>] {
+        self.rows.get(tier.index()).map_or(&[], Vec::as_slice)
+    }
+
     /// The words of a tier nearest `word` in meaning, nearest first.
     fn band(&self, word: &str, tier: Tier, sims: Option<&Similarities>) -> Vec<&str> {
         let Some(sims) = sims else { return Vec::new() };
-        let mut near: Vec<(f32, &str)> = self
-            .tier_words(tier)
-            .iter()
-            .filter(|other| !too_similar(word, other))
-            .filter_map(|other| Some((sims.to(other)?, other.as_str())))
-            .collect();
-        // Stable, so equally near words stay in byte order, as the game leaves them.
-        near.sort_by(|a, b| b.0.total_cmp(&a.0));
-        near.truncate(BAND);
-        near.into_iter().map(|(_, other)| other).collect()
+        let words = self.tier_words(tier);
+        let alike = |at: usize| words.get(at).is_none_or(|other| too_similar(word, other));
+        // The equally near stay in byte order, as the game leaves them.
+        let near = sims.nearest(self.tier_rows(tier), BAND, alike);
+        near.into_iter().filter_map(|at| words.get(at).map(String::as_str)).collect()
     }
 
     /// The levels to try for `word`, in the game's order: the band, then the
@@ -133,15 +142,13 @@ impl Mastery {
     }
 
     /// The three goals that master `word`; `None` if it can't be mastered.
-    /// Without the semantic data the levels are picked as the game would pick
-    /// them without it, which are not the ones it shows.
-    pub(crate) fn goals(&self, db: &Db, sem: Option<&Semantic>, word: &str) -> Option<[Goal; 3]> {
+    pub(crate) fn goals(&self, db: &Db, word: &str) -> Option<[Goal; 3]> {
         let word = word.to_lowercase();
         if !is_level_word(db, &word) {
             return None;
         }
         let tier = Tier::of_word(&word);
-        let sims = sem.and_then(|sem| sem.similarities(&word));
+        let sims = self.sem.as_ref().and_then(|sem| sem.similarities(&word));
         let band = self.band(&word, tier, sims.as_ref());
         let mut slots: [Option<&str>; 3] = [None; 3];
         let mut filled = 0;
@@ -176,17 +183,55 @@ impl Mastery {
                 }
             }
         }
-        let target = round_to_int((30.0 + 5.0 * tier.index() as f32) * 0.75);
-        let kinds = [GoalKind::Solo, GoalKind::Score(target), GoalKind::Major];
         let mut levels = slots.into_iter().map(|level| level.map(str::to_uppercase));
-        Some(kinds.map(|kind| Goal { kind, level: levels.next().flatten() }))
+        Some(GoalKind::of(&word).map(|kind| Goal { kind, level: levels.next().flatten() }))
+    }
+
+    /// Every word's goals: some seconds on every core. `None` if `progress`
+    /// is cancelled on the way.
+    pub(crate) fn all(&self, db: &Db, progress: &Progress) -> Option<Vec<GoalRow>> {
+        let ids: Vec<UnitId> = db.iter().map(|(id, _)| id).collect();
+        let found: Option<Vec<Vec<GoalRow>>> = ids
+            .par_iter()
+            .map(|&id| {
+                if progress.cancelled() {
+                    return None;
+                }
+                progress.tick();
+                let goals = self.goals(db, &db[id].word);
+                let level = |goal: &Goal| Some(db.get(goal.level.as_deref()?)?.0.raw());
+                let rows = (0..).zip(goals.iter().flatten());
+                Some(rows.filter_map(|(seq, goal)| Some((id.raw(), seq, level(goal)?))).collect())
+            })
+            .collect();
+        let mut rows: Vec<GoalRow> = found?.into_iter().flatten().collect();
+        // By level, which is what the table is asked by: the store then
+        // passes over all of it but the part a level is in.
+        rows.sort_unstable_by_key(|&(word, seq, level)| (level, word, seq));
+        Some(rows)
     }
 }
+
+impl GoalKind {
+    /// What the three goals of `word` ask for, in the order the save counts them.
+    pub(crate) fn of(word: &str) -> [GoalKind; 3] {
+        let tier = Tier::of_word(&word.to_lowercase());
+        let target = round_to_int((30.0 + 5.0 * tier.index() as f32) * 0.75);
+        [GoalKind::Solo, GoalKind::Score(target), GoalKind::Major]
+    }
+}
+
+/// A row of the store's `goals` table: a word, which of its three goals,
+/// and the goal's level. The table is what says whose goals a level is: one
+/// word's goals are quick to find (`Mastery::goals`), every word's are not,
+/// so they are worked out once and kept there.
+pub(crate) type GoalRow = (u32, u32, u32);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::{fixture, fixture_semantic, game};
+    use std::collections::BTreeSet;
 
     #[test]
     fn alike_words() {
@@ -204,10 +249,10 @@ mod tests {
     fn only_buildings_that_are_not_cursed_have_goals() {
         let db = fixture();
         let sem = fixture_semantic(&db);
-        let mastery = Mastery::new(&db);
-        assert!(mastery.goals(&db, Some(&sem), "fry").is_none());
-        assert!(mastery.goals(&db, Some(&sem), "zzz").is_none());
-        let goals = mastery.goals(&db, Some(&sem), "SOUP").unwrap();
+        let mastery = Mastery::new(&db, Some(Arc::new(sem)));
+        assert!(mastery.goals(&db, "fry").is_none());
+        assert!(mastery.goals(&db, "zzz").is_none());
+        let goals = mastery.goals(&db, "SOUP").unwrap();
         assert_eq!(goals.each_ref().map(|g| g.kind), [GoalKind::Solo, GoalKind::Score(22), GoalKind::Major]);
         // Never the word itself, nor the same level twice.
         let levels: Vec<&str> = goals.iter().filter_map(|g| g.level.as_deref()).collect();
@@ -221,10 +266,85 @@ mod tests {
     fn game_goals() {
         let db = game();
         let sem = Semantic::load(&db).unwrap();
-        let mastery = Mastery::new(&db);
-        let goals = mastery.goals(&db, Some(&sem), "hyperefficiency").unwrap();
+        let mastery = Mastery::new(&db, Some(Arc::new(sem)));
+        let goals = mastery.goals(&db, "hyperefficiency").unwrap();
         let levels: Vec<&str> = goals.iter().filter_map(|g| g.level.as_deref()).collect();
         assert!(levels.contains(&"OVERADJUSTMENT"), "{levels:?}");
+    }
+
+    /// The band as the game finds it: every word of the tier scored, then sorted.
+    fn band_the_long_way<'a>(mastery: &'a Mastery, word: &str, tier: Tier) -> Vec<&'a str> {
+        let sims = mastery.sem.as_ref().and_then(|sem| sem.similarities(word));
+        let Some(sims) = sims else { return Vec::new() };
+        let mut near: Vec<(f32, &str)> = mastery
+            .tier_words(tier)
+            .iter()
+            .filter(|other| !too_similar(word, other))
+            .filter_map(|other| Some((sims.to(other)?, other.as_str())))
+            .collect();
+        near.sort_by(|a, b| b.0.total_cmp(&a.0));
+        near.truncate(BAND);
+        near.into_iter().map(|(_, other)| other).collect()
+    }
+
+    fn bands_agree(db: &Db, mastery: &Mastery, every: usize) -> usize {
+        let mut checked = 0;
+        for unit in db.units().step_by(every).filter(|unit| is_level_word(db, &unit.word)) {
+            for tier in Tier::ALL {
+                let sims = mastery.sem.as_ref().and_then(|sem| sem.similarities(&unit.word));
+                let band = mastery.band(&unit.word, tier, sims.as_ref());
+                assert_eq!(band, band_the_long_way(mastery, &unit.word, tier), "{} {tier:?}", unit.word);
+                checked += band.len();
+            }
+        }
+        checked
+    }
+
+    #[test]
+    fn the_band_is_the_nearest() {
+        let db = fixture();
+        let mastery = Mastery::new(&db, Some(Arc::new(fixture_semantic(&db))));
+        assert!(bands_agree(&db, &mastery, 1) > 0);
+    }
+
+    /// The same of the game's own words, where a tier is far longer than a band.
+    #[test]
+    #[ignore = "needs the installed game"]
+    fn the_band_is_the_nearest_in_the_game() {
+        let db = game();
+        let mastery = Mastery::new(&db, Some(Arc::new(Semantic::load(&db).unwrap())));
+        assert!(bands_agree(&db, &mastery, 97) > 100_000);
+    }
+
+    /// How long every word's goals take to work out.
+    #[test]
+    #[ignore = "a report, not a check: run with --ignored --nocapture; needs the installed game"]
+    fn time_for_every_goal() {
+        let db = game();
+        let mastery = Mastery::new(&db, Some(Arc::new(Semantic::load(&db).unwrap())));
+        let start = std::time::Instant::now();
+        let all = mastery.all(&db, &Progress::default()).unwrap();
+        println!("{} goals, found in {:?}", all.len(), start.elapsed());
+    }
+
+    /// Every word's goals are each word's own, as rows.
+    #[test]
+    fn every_goal_is_a_row() {
+        let db = fixture();
+        let mastery = Mastery::new(&db, Some(Arc::new(fixture_semantic(&db))));
+        let all: BTreeSet<GoalRow> = mastery.all(&db, &Progress::default()).unwrap().into_iter().collect();
+        let mut found = 0;
+        for (id, unit) in db.iter() {
+            for (seq, goal) in (0..).zip(mastery.goals(&db, &unit.word).iter().flatten()) {
+                let Some((level, _)) = goal.level.as_deref().and_then(|level| db.get(level)) else {
+                    continue;
+                };
+                assert!(all.contains(&(id.raw(), seq, level.raw())), "{} {seq}", unit.word);
+                found += 1;
+            }
+        }
+        assert!(found > 0);
+        assert_eq!(all.len(), found);
     }
 
     /// Prints the goals of every word the save has mastery for, and whether
@@ -234,12 +354,12 @@ mod tests {
     fn goals_against_the_save() {
         let db = game();
         let sem = Semantic::load(&db).unwrap();
-        let mastery = Mastery::new(&db);
+        let mastery = Mastery::new(&db, Some(Arc::new(sem)));
         let dir = db.paths.save.clone().unwrap();
         let save = std::fs::read_to_string(dir.join("save.json")).unwrap();
         let (mut hit, mut miss) = (0, 0);
         for (word, marks) in db.save.marked().filter(|(_, m)| m.mastery > 0) {
-            let Some(goals) = mastery.goals(&db, Some(&sem), word) else { continue };
+            let Some(goals) = mastery.goals(&db, word) else { continue };
             for (bit, goal) in goals.iter().enumerate() {
                 let level = goal.level.clone().unwrap_or_default();
                 let done = marks.mastery & (1 << bit) != 0;

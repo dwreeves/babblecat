@@ -555,6 +555,15 @@ impl LevelPreview {
         self.buffer.area.height
     }
 
+    /// Adds `lines` under it, after an empty row. Returns the row of the first.
+    pub(super) fn append(&mut self, lines: Vec<Line<'static>>) -> u16 {
+        let top = self.rows() + 1;
+        let under = Rect::new(0, top, self.buffer.area.width, cells(lines.len()));
+        self.buffer.resize(self.buffer.area.union(under));
+        Paragraph::new(lines).render(under, &mut self.buffer);
+        top
+    }
+
     /// Shows it in `page` from its row `skip`. Returns the row it is shown
     /// from, held to its end, and whether there is more below.
     pub(super) fn show(&self, f: &mut Frame, page: Rect, skip: u16) -> (u16, bool) {

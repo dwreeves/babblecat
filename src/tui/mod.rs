@@ -476,6 +476,11 @@ struct App {
     mastery: Mastery,
     /// The mastery goals worked out so far; `None` for a word that has none.
     goals: HashMap<UnitId, Option<[Goal; 3]>>,
+    /// Whether the store's `goals` table has every word's goals, which say
+    /// whose goals a level is: from the start, or once they are worked out.
+    goals_kept: bool,
+    /// The words with a goal on a level, as the store has answered so far.
+    goals_on: HashMap<UnitId, Vec<(UnitId, usize)>>,
     /// What was last copied to the clipboard, until the next key or click.
     copied: Option<String>,
     /// The words built from the list, newest last, each with the letters it
@@ -512,12 +517,15 @@ struct App {
 
 impl App {
     fn new(db: Arc<Db>, store: Store, sem: Result<Semantic>) -> App {
+        let index = SemanticIndex::new(sem);
         let mut app = App {
-            mastery: Mastery::new(&db),
+            mastery: Mastery::new(&db, index.sem.clone()),
             goals: HashMap::new(),
+            goals_kept: false,
+            goals_on: HashMap::new(),
             db,
             store,
-            index: SemanticIndex::new(sem),
+            index,
             inputs: Inputs {
                 letters: TextField::default(),
                 missing: TextField::default(),
@@ -596,6 +604,7 @@ impl App {
         // The loadout is standing before anything is built.
         app.bring();
         app.used_changed();
+        app.goals_kept = app.store.has_goals();
         app.refresh();
         app
     }
@@ -1114,7 +1123,8 @@ pub(crate) fn run(paths: GamePaths, known_only: bool) -> Result<()> {
     let mut store = store?;
     store.known_only = known_only;
     let mut app = App::new(Arc::clone(&db), store, sem);
-    app.index.start(db);
+    let find_goals = !app.goals_kept;
+    app.index.start(db, find_goals);
     let options = dirs::config_dir().map(|dir| dir.join("babblecat").join("options.json"));
     if let Some(kept) = options.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) {
         app.set_options(&kept);

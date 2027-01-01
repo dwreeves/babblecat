@@ -8,7 +8,8 @@
 //!
 //! `words` has one row per playable word (id = its `UnitId`) with a count
 //! column per letter, so "spellable from this rack" is 26 comparisons.
-//! `effects` has one row per stat a word has. `partners` holds semantic bonus
+//! `effects` has one row per stat a word has. `goals` has a row for each of a
+//! word's mastery goals, once they have been worked out. `partners` holds semantic bonus
 //! partner lists computed by `semantic`, keyed by what they belong to.
 //!
 //! Queries are assembled as text, since there is no query builder for
@@ -21,7 +22,7 @@
 
 use crate::data::{Body, Db, Unit, UnitId};
 use crate::filter::{Double, Edge, Filter, LevelSearch, Rules, Search, Sort, Status, Tri, WordKind};
-use crate::level::Starters;
+use crate::level::{GoalRow, Starters};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -29,7 +30,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 mod native;
 pub(crate) mod site;
 #[cfg(feature = "native")]
-pub(crate) use native::write_file;
+pub(crate) use native::{keep_goals, write_file};
 
 /// What runs the SQL: `DuckDB` itself in a terminal, its WebAssembly build on a page.
 pub(crate) trait Engine {
@@ -42,6 +43,16 @@ pub(crate) trait Engine {
 
     /// Empties `partners`.
     fn clear_partners(&self) -> Result<()>;
+
+    /// Adds rows to `goals`.
+    fn add_goals(&self, rows: &[GoalRow]) -> Result<()> {
+        for rows in rows.chunks(1000) {
+            let values: Vec<String> =
+                rows.iter().map(|(id, seq, level)| format!("({id},{seq},{level})")).collect();
+            self.exec(&format!("INSERT INTO goals VALUES {}", values.join(",")))?;
+        }
+        Ok(())
+    }
 
     /// Runs statements that find nothing.
     fn exec(&self, sql: &str) -> Result<()>;
@@ -820,6 +831,24 @@ impl Store {
         columns.collect::<Vec<_>>().join(", ")
     }
 
+    /// Whether `goals` holds the mastery goals: a cache's does once they have
+    /// been worked out, and a site's file's always.
+    pub(crate) fn has_goals(&self) -> bool {
+        let any = self.engine.numbers("SELECT count(*)::DOUBLE FROM (SELECT 1 FROM goals LIMIT 1)");
+        any.is_ok_and(|found| found.first().is_some_and(|n| *n > 0.0))
+    }
+
+    /// Puts the mastery goals in `goals`, once they have been worked out.
+    pub(crate) fn set_goals(&self, rows: &[GoalRow]) -> Result<()> {
+        self.engine.add_goals(rows)
+    }
+
+    /// The words whose mastery has a goal on `level`, each with which of its
+    /// three goals, in the words' order.
+    pub(crate) fn goals_on(&self, db: &Db, level: UnitId) -> Vec<(UnitId, usize)> {
+        site::goals_on(self.engine.as_ref(), db, level)
+    }
+
     /// Puts a partner list (word -> fraction of the full bonus) in the
     /// `partners` table under `key`, unless it is already there. A search can
     /// then be restricted to it.
@@ -935,6 +964,39 @@ mod tests {
             assert_eq!(ids(&loaded), ids(&built));
             assert!(!ids(&loaded).is_empty());
         }
+        // The goals are added to the cache once they are worked out, and found there after.
+        assert!(!loaded.has_goals());
+        let sem = std::sync::Arc::new(crate::testing::fixture_semantic(&db));
+        let mastery = crate::level::Mastery::new(&db, Some(sem));
+        let goals = mastery.all(&db, &crate::semantic::Progress::default()).unwrap();
+        keep_goals(&db, &goals).unwrap();
+        let kept = Store::new(&db).unwrap();
+        assert_eq!(kept.cache, CacheUse::Loaded);
+        assert!(kept.has_goals());
+        // A store without a cache is given them, and answers the same.
+        loaded.set_goals(&goals).unwrap();
+        let mut asked = 0;
+        for (level, _) in db.iter() {
+            let on: Vec<(UnitId, usize)> = goals
+                .iter()
+                .filter(|row| row.2 == level.raw())
+                .map(|&(id, seq, _)| (db.id(id).unwrap(), seq as usize))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            assert_eq!(kept.goals_on(&db, level), on);
+            assert_eq!(loaded.goals_on(&db, level), on);
+            asked += on.len();
+        }
+        assert_eq!(asked, goals.len());
+        // A cache rebuilt for another program takes the goals along, if the game files are the same.
+        let fresh = super::native::connect().unwrap();
+        let file = dir.join("words.duckdb");
+        super::native::carry_goals(&fresh, &file, "another key");
+        assert!(fresh.execute_batch("SELECT 1 FROM goals").is_err());
+        super::native::carry_goals(&fresh, &file, &super::native::goals_key(&db));
+        assert!(fresh.execute_batch("SELECT 1 FROM goals").is_ok());
+        drop(fresh);
         // Only the finished file is left in the folder.
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["words.duckdb"]);

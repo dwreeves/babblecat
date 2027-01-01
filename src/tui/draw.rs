@@ -529,8 +529,8 @@ impl App {
     pub(super) fn word_lines(&mut self, id: UnitId) -> Linked {
         // The goals that master the word, worked out the first time it is shown.
         let goals = {
-            let (db, sem, mastery) = (&self.db, self.index.sem.as_deref(), &self.mastery);
-            self.goals.entry(id).or_insert_with(|| mastery.goals(db, sem, &db[id].word)).clone()
+            let (db, mastery) = (&self.db, &self.mastery);
+            self.goals.entry(id).or_insert_with(|| mastery.goals(db, &db[id].word)).clone()
         };
         let u = &self.db[id];
         let label = |text: &str| Span::styled(text.to_string(), dim());
@@ -546,16 +546,16 @@ impl App {
             let done = self.db.save.marks(&u.word).mastery;
             let mut first = true;
             for (bit, goal) in goals.iter().enumerate() {
-                let Some(line) = goal_line(goal, done & (1 << bit) != 0) else { continue };
+                // A goal the game has no level for is not shown.
+                let Some(level) = &goal.level else { continue };
                 if std::mem::take(&mut first) {
                     lines.push(Line::default());
                     lines.push(Line::from(label("MASTERY:")));
                 }
-                lines.push(line);
-                // The level is after the tick box, and opens as a word.
-                let level = goal.level.as_deref().unwrap_or_default();
+                lines.push(goal_line(level.clone(), goal.kind, done & (1 << bit) != 0));
+                // The level opens as a word.
                 if let Some((word, _)) = self.db.get(level) {
-                    lines.link(4, level.len(), Action::Word(word));
+                    lines.link(theme::GOAL_NAME, level.len(), Action::Word(word));
                 }
             }
         }

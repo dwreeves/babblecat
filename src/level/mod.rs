@@ -10,7 +10,7 @@ mod mastery;
 mod mods;
 mod random;
 
-pub(crate) use mastery::{Goal, GoalKind, MASTERED, Mastery};
+pub(crate) use mastery::{Goal, GoalKind, GoalRow, MASTERED, Mastery};
 pub(crate) use mods::{Faction, Group, Mod, Tier};
 
 use crate::data::capitalized;

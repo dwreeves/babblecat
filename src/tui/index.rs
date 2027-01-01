@@ -1,6 +1,7 @@
 //! The semantic data and its reverse index, which is built in the background.
 
 use crate::data::{Db, UnitId};
+use crate::level::{GoalRow, Mastery};
 use crate::semantic::{Progress, Semantic, Thresholds};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -25,6 +26,11 @@ pub(super) struct SemanticIndex {
     progress: Arc<Progress>,
     /// What `progress` counts up to.
     work: usize,
+    /// Every word's mastery goals, for the store's `goals` table when it has
+    /// none: built after the thresholds, from the same data and by the same
+    /// worker.
+    goals: Arc<OnceLock<Vec<GoalRow>>>,
+    goals_progress: Arc<Progress>,
     /// The partners found so far, by word: a modifier's buildings take a
     /// while to find, and the same words are asked after again and again.
     found: HashMap<UnitId, Fractions>,
@@ -46,6 +52,8 @@ impl SemanticIndex {
             error,
             thresholds: Arc::new(OnceLock::new()),
             progress: Arc::new(Progress::default()),
+            goals: Arc::new(OnceLock::new()),
+            goals_progress: Arc::new(Progress::default()),
             found: HashMap::new(),
             kept: 0,
             #[cfg(feature = "native")]
@@ -82,16 +90,23 @@ impl SemanticIndex {
         self.thresholds.get_or_init(|| thresholds);
     }
 
-    /// Starts building the thresholds on a background thread.
+    /// Starts building the thresholds on a background thread, then with
+    /// `find_goals` the goals, which are put in the cache for the next run.
     #[cfg(feature = "native")]
-    pub(super) fn start(&mut self, db: Arc<Db>) {
+    pub(super) fn start(&mut self, db: Arc<Db>, find_goals: bool) {
         let Some(sem) = self.sem.clone() else { return };
         let (slot, progress) = (Arc::clone(&self.thresholds), Arc::clone(&self.progress));
+        let (goals, goals_progress) = (Arc::clone(&self.goals), Arc::clone(&self.goals_progress));
         self.worker = Some(std::thread::spawn(move || {
             // A failure to cache them is not shown: there is no good place for it
             // on screen, and all it costs is the same wait on the next run.
             if let Some(thresholds) = sem.thresholds(&db, &progress) {
                 slot.get_or_init(|| thresholds);
+            }
+            if find_goals && let Some(all) = Mastery::new(&db, Some(sem)).all(&db, &goals_progress) {
+                // Not being able to keep them only costs the same wait on the next run.
+                crate::store::keep_goals(&db, &all).ok();
+                goals.get_or_init(|| all);
             }
         }));
     }
@@ -109,10 +124,28 @@ impl SemanticIndex {
         if let Some(thresholds) = built {
             self.thresholds.get_or_init(|| thresholds);
         }
+        if let Some(goals) = Mastery::new(db, Some(Arc::clone(sem))).all(db, &self.goals_progress) {
+            self.goals.get_or_init(|| goals);
+        }
     }
 
     pub(super) fn thresholds(&self) -> Option<&Thresholds> {
         self.thresholds.get()
+    }
+
+    /// Every word's mastery goals, once the worker has worked them out.
+    pub(super) fn goals(&self) -> Option<&[GoalRow]> {
+        self.goals.get().map(Vec::as_slice)
+    }
+
+    /// Percent of the goals worked out so far; `None` once they are ready,
+    /// or if nothing is working them out.
+    pub(super) fn finding_goals(&self, words: usize) -> Option<usize> {
+        #[cfg(feature = "native")]
+        let working = self.worker.is_some();
+        #[cfg(not(feature = "native"))]
+        let working = false;
+        (working && self.goals.get().is_none() && words > 0).then(|| self.goals_progress.done() * 100 / words)
     }
 
     /// Percent built so far; `None` once it is ready, or if there is nothing to build.
@@ -126,6 +159,7 @@ impl Drop for SemanticIndex {
     /// Stops the worker rather than leave it running after the browser has gone.
     fn drop(&mut self) {
         self.progress.cancel();
+        self.goals_progress.cancel();
         if let Some(worker) = self.worker.take() {
             // If it panicked there is nothing left to clean up.
             worker.join().ok();

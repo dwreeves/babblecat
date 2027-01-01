@@ -1,7 +1,7 @@
 //! Colors and text styles shared by every view.
 
 use crate::data::{self, Kind, Marks, Rgb, Styled, Tone};
-use crate::level::{Goal, GoalKind, MASTERED};
+use crate::level::{GoalKind, MASTERED};
 use crate::semantic::PER_MOD_MAX;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -158,21 +158,23 @@ pub(super) fn marks_line(m: Marks) -> Option<Line<'static>> {
     Some(Line::from(spans))
 }
 
-/// A mastery goal as a tick box, its level and what the level asks for.
-/// `None` for a goal the game has no level for.
-pub(super) fn goal_line(goal: &Goal, done: bool) -> Option<Line<'static>> {
-    let level = goal.level.clone()?;
-    let ask = match goal.kind {
+/// Where a goal's name starts in its line: after the tick box.
+pub(super) const GOAL_NAME: u16 = 4;
+
+/// A mastery goal as a tick box, a name and what the goal asks for. The name
+/// is the goal's level under the word it masters, and the word under the level.
+pub(super) fn goal_line(name: String, kind: GoalKind, done: bool) -> Line<'static> {
+    let ask = match kind {
         GoalKind::Solo => "alone".to_string(),
         GoalKind::Score(target) => format!("score {target}+"),
         GoalKind::Major => "major quest".to_string(),
     };
     let tone = if done { Style::new().fg(MASTERY) } else { Style::new() };
-    Some(Line::from(vec![
+    Line::from(vec![
         Span::styled(if done { "[\u{2713}] " } else { "[ ] " }, tone),
-        Span::styled(level, tone),
+        Span::styled(name, tone),
         Span::styled(format!("  {ask}"), dim()),
-    ]))
+    ])
 }
 
 /// A loadout building the level won't let start: struck out. Not red, which

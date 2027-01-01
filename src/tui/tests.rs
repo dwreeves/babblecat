@@ -2374,6 +2374,27 @@ fn no_level_for_a_mod() {
     }
 }
 
+/// A word's Level tab lists the words its level is a mastery goal of, as the
+/// goals themselves are listed under those words; each opens its word.
+#[test]
+fn mastery_the_other_way() {
+    let mut app = fixture_app();
+    let soup = id_of(&app, "soup");
+    let goals = app.mastery.goals(&app.db, "soup").unwrap();
+    let level = goals.iter().find_map(|goal| goal.level.clone()).unwrap();
+    let details: Vec<String> = app.word_lines(soup).lines.iter().map(ToString::to_string).collect();
+    let asked = details.iter().find(|line| line.contains(&level)).unwrap().replace(&level, "SOUP");
+    app.open_word(id_of(&app, &level));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab);
+    }
+    let shown = screen(&mut app);
+    let after = shown.split("MASTERY FOR:").nth(1).expect(&shown);
+    assert!(after.contains(asked.trim()), "{asked}\n{shown}");
+    click(&mut app, "SOUP  ");
+    assert_eq!(app.word.as_ref().and_then(word::WordModal::unit), Some(soup));
+}
+
 /// The loadout opened from the level modal is picked for the level typed
 /// there, loaded or not: what that level won't let start is struck out.
 #[test]

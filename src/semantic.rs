@@ -255,17 +255,71 @@ pub(crate) struct Similarities<'a> {
     set: &'a VectorSet,
     /// The word's own vector, scaled as the game scales it.
     axis: Vec<f32>,
+    /// The word's own vector.
+    own: &'a [i8],
 }
 
 impl Similarities<'_> {
     /// The similarity to `other`; `None` if it has no vector.
+    #[cfg(test)]
     pub(crate) fn to(&self, other: &str) -> Option<f32> {
-        let row = *self.set.index.get(other)?;
+        Some(self.to_row(*self.set.index.get(other)?))
+    }
+
+    /// The similarity to the word of a row, summed as the game sums it.
+    fn to_row(&self, row: usize) -> f32 {
         let mut sum = 0f32;
         for (&q, &a) in self.set.vector(row).iter().zip(&self.axis) {
             sum += f32::from(q) * a;
         }
-        Some(sum / 127.0)
+        sum / 127.0
+    }
+
+    /// The most that `dot` and 127 times the game's sum of floats can differ
+    /// by, doubled and with room to spare: each of the sum's steps rounds to
+    /// twenty-four bits, and no term is larger than 128 times the word's own.
+    fn slack(&self) -> i32 {
+        let own: u64 = self.own.iter().map(|q| u64::from(q.unsigned_abs())).sum();
+        let steps = u64::try_from(self.own.len()).unwrap_or(u64::MAX).saturating_add(2);
+        let twice = steps.saturating_mul(130).saturating_mul(own).saturating_mul(2) >> 24;
+        i32::try_from(twice.saturating_add(3)).unwrap_or(i32::MAX)
+    }
+
+    /// The `n` of `rows` nearest the word, as places in `rows`: nearest
+    /// first, and the equally near in the order they were given. A place
+    /// without a row, or that `skip` names, is left out.
+    ///
+    /// This is the ranking `to` gives, found without asking it of every row.
+    /// The whole-number `dot` is many times quicker and never further from it
+    /// than `slack`, so it says which few rows could be among the nearest,
+    /// and only those are ranked as the game ranks them.
+    pub(crate) fn nearest(&self, rows: &[Option<u32>], n: usize, skip: impl Fn(usize) -> bool) -> Vec<usize> {
+        let row_at = |at: usize| usize::try_from(rows.get(at).copied().flatten()?).ok();
+        let mut whole: Vec<(i32, usize)> = (0..rows.len())
+            .filter_map(|at| Some((dot(self.set.vector(row_at(at)?), self.own), at)))
+            .collect();
+        // The bar is under the `n`th best that isn't skipped, which is among the `top` best.
+        let mut top = n;
+        let bar = loop {
+            if top == 0 || top >= whole.len() {
+                break i32::MIN;
+            }
+            let (best, nth, _) = whole.select_nth_unstable_by(top - 1, |a, b| b.0.cmp(&a.0));
+            let wanted = best.iter().chain([&*nth]).filter(|(_, at)| !skip(*at)).count();
+            if wanted >= n {
+                break nth.0.saturating_sub(self.slack());
+            }
+            top += n - wanted + 16;
+        };
+        let mut places: Vec<usize> =
+            whole.into_iter().filter(|&(near, at)| near >= bar && !skip(at)).map(|(_, at)| at).collect();
+        places.sort_unstable();
+        let mut near: Vec<(f32, usize)> =
+            places.into_iter().filter_map(|at| Some((self.to_row(row_at(at)?), at))).collect();
+        // Stable, so the equally near stay in the order given, as the game leaves them.
+        near.sort_by(|a, b| b.0.total_cmp(&a.0));
+        near.truncate(n);
+        near.into_iter().map(|(_, at)| at).collect()
     }
 }
 
@@ -320,8 +374,18 @@ impl Progress {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Counts one more word as processed.
+    pub(crate) fn tick(&self) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts all `work` as done, when none of it was needed.
+    pub(crate) fn finish(&self, work: usize) {
+        self.done.store(work, Ordering::Relaxed);
     }
 }
 
@@ -435,7 +499,12 @@ impl Semantic {
     pub(crate) fn similarities(&self, word: &str) -> Option<Similarities<'_>> {
         let row = *self.main.index.get(word)?;
         let axis = self.main.vector(row).iter().map(|&q| f32::from(q) / 127.0).collect();
-        Some(Similarities { set: &self.main, axis })
+        Some(Similarities { set: &self.main, axis, own: self.main.vector(row) })
+    }
+
+    /// Where a word's vector is, for `Similarities::nearest`; `None` if it has none.
+    pub(crate) fn row(&self, word: &str) -> Option<u32> {
+        u32::try_from(*self.main.index.get(word)?).ok()
     }
 
     pub(crate) fn summary(&self) -> String {
@@ -508,7 +577,7 @@ impl Semantic {
                     if progress.cancelled() {
                         return None;
                     }
-                    progress.done.fetch_add(1, Ordering::Relaxed);
+                    progress.tick();
                     if !is_building(word) {
                         return Some(PerKind { quality: NO_BAR, action: NO_BAR });
                     }
@@ -580,7 +649,7 @@ impl Semantic {
     /// cancelled first.
     pub(crate) fn thresholds(&self, db: &Db, progress: &Progress) -> Option<Thresholds> {
         if let Some(t) = self.read_cache(db) {
-            progress.done.store(self.threshold_work(), Ordering::Relaxed);
+            progress.finish(self.threshold_work());
             return Some(t);
         }
         let mut t = self.compute_thresholds(db, progress)?;
