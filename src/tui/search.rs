@@ -35,6 +35,8 @@ pub(super) enum Field {
     /// The second row of the same.
     StatusMore,
     Cursed,
+    /// A semantic bonus on a used word.
+    Bonus,
     /// Whether the level in play would let it start, and let it be played.
     MeetsStarting,
     MeetsLevel,
@@ -69,7 +71,7 @@ pub(super) const SPLIT_ROWS: usize = 6;
 
 /// The fields in the order the form shows them: what a split is, what a word is and what
 /// the save says of it, then how it is spelled: how much of what, and which letters where.
-pub(super) const FIELDS: [Field; 34] = [
+pub(super) const FIELDS: [Field; 35] = [
     Field::Perfect,
     Field::MinWords,
     Field::MaxWords,
@@ -81,6 +83,7 @@ pub(super) const FIELDS: [Field; 34] = [
     Field::Status,
     Field::StatusMore,
     Field::Cursed,
+    Field::Bonus,
     Field::MeetsStarting,
     Field::MeetsLevel,
     Field::MinLen,
@@ -202,6 +205,7 @@ impl Field {
             Field::MaxConsonants => "Max consonants",
             Field::MaxVowels => "Max vowels",
             Field::Cursed => "Cursed",
+            Field::Bonus => "Bonus with a used word",
             Field::MeetsStarting => "Meets starting restrictions",
             Field::MeetsLevel => "Meets level restrictions",
             Field::LevelTier => "Difficulty",
@@ -439,6 +443,7 @@ impl Value {
             Field::MaxConsonants => Value::Most(s.max_consonants),
             Field::MaxVowels => Value::Most(s.max_vowels),
             Field::Cursed => Value::Tri(s.cursed),
+            Field::Bonus => Value::Flag(s.bonus),
             Field::MeetsStarting => Value::Tri(s.meets.starting),
             Field::MeetsLevel => Value::Tri(s.meets.level),
             Field::LevelStarts => Value::Letter(s.level.starts),
@@ -485,6 +490,7 @@ impl App {
             (Field::MaxConsonants, Value::Most(n)) => s.max_consonants = n,
             (Field::MaxVowels, Value::Most(n)) => s.max_vowels = n,
             (Field::Cursed, Value::Tri(tri)) => s.cursed = tri,
+            (Field::Bonus, Value::Flag(on)) => s.bonus = on,
             (Field::MeetsStarting, Value::Tri(tri)) => s.meets.starting = tri,
             (Field::MeetsLevel, Value::Tri(tri)) => s.meets.level = tri,
             (Field::LevelStarts, Value::Letter(letter)) => s.level.starts = letter,

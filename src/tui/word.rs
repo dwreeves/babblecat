@@ -505,7 +505,7 @@ impl App {
     fn draw_word_level(&mut self, f: &mut Frame, area: Rect, unit: UnitId, offset: usize) -> (usize, bool) {
         self.scrolls.add(area, Pane::WordDetail);
         let word = self.unit(unit).word.clone();
-        let mut preview = LevelPreview::new(&Level::of(&word), None, area.width);
+        let mut preview = LevelPreview::new(&Level::of(&word), &self.db, None, area.width);
         let mastered = self.mastered_on(unit);
         let links = (!mastered.lines.is_empty()).then(|| {
             // An empty row after them keeps the button clear of the last.

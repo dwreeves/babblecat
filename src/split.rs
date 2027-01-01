@@ -10,7 +10,7 @@
 //! left can still spell. Only the best few are kept, but all are counted.
 
 use crate::data::{Db, LetterCounts, UnitId};
-use crate::filter::{Unique, WordKind};
+use crate::filter::{Order, Unique, WordKind};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -266,7 +266,7 @@ struct Ranked {
 struct Walk<'a> {
     words: &'a [Word],
     search: &'a SplitSearch,
-    sort: SplitSort,
+    sort: Order<SplitSort>,
     limits: &'a Limits,
     /// The patterns each of the words every split holds matches.
     held: Vec<u16>,
@@ -341,11 +341,13 @@ impl Walk<'_> {
         }
         self.total += 1;
         // Ties in points go to the bigger words, then to the more valuable ones.
-        let key = match self.sort {
+        let key = match self.sort.by {
             SplitSort::Points => [sums.points, sums.len_squares, sums.point_squares, 0],
             SplitSort::Towers => [sums.towers, sums.points, sums.len_squares, sums.point_squares],
             SplitSort::Longest => [sums.longest, sums.points, sums.len_squares, sums.point_squares],
         };
+        // Turned round, the least of each is the best.
+        let key = if self.sort.reverse { key.map(|n| u32::MAX - n) } else { key };
         // Most never make the list: those are turned away before anything is copied.
         let worst = self.best.peek().filter(|_| self.best.len() >= self.keep);
         if worst.is_some_and(|worst| key < worst.0.key) {
@@ -377,7 +379,7 @@ pub(crate) fn splits(
     candidates: &[Candidate],
     rack: &LetterCounts,
     search: &SplitSearch,
-    sort: SplitSort,
+    sort: impl Into<Order<SplitSort>>,
     limits: &Limits,
     keep: usize,
 ) -> Splits {
@@ -421,7 +423,7 @@ pub(crate) fn splits(
     let mut walk = Walk {
         words: &words,
         search,
-        sort,
+        sort: sort.into(),
         limits,
         held: held.iter().map(|word| word.patterns).collect(),
         keep: keep.max(1),
@@ -565,6 +567,15 @@ mod tests {
             splits(&db, &words, &rack, search, sort, &Limits::default(), keep)
         };
         let all = run(&SplitSearch::default(), SplitSort::Points, 1000);
+        // Turned round, the order starts from its other end.
+        let order = |reverse| Order { by: SplitSort::Points, reverse };
+        let points = |reverse| {
+            let found =
+                splits(&db, &words, &rack, &SplitSearch::default(), order(reverse), &Limits::default(), 1000);
+            found.rows.iter().map(|split| split.points).collect::<Vec<_>>()
+        };
+        assert!(points(false).is_sorted_by(|a, b| a >= b) && points(true).is_sorted_by(|a, b| a <= b));
+        assert_eq!(points(true).first(), points(false).last());
         // Only the best are kept, but all are counted.
         let top = run(&SplitSearch::default(), SplitSort::Points, 1);
         assert_eq!((top.rows.len(), top.total), (1, all.total));

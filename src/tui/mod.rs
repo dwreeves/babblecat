@@ -19,8 +19,10 @@ mod layout;
 mod loadout;
 mod modals;
 mod partners;
+mod quests;
 mod search;
 mod split;
+mod strip;
 mod table;
 mod theme;
 mod tiles;
@@ -31,11 +33,11 @@ use crate::data::GamePaths;
 use crate::data::{
     Boost, Communal, Db, Kind, LOADOUT_MAX, LetterCounts, MasteryStats, Talents, Unit, UnitId,
 };
-use crate::filter::{self, Filter, Meets, Rules, Search, Sort, Status, Tri, Unique};
-use crate::level::{Goal, Level, Mastery};
+use crate::filter::{self, Filter, Meets, Order, Rules, Search, Sort, Status, Tri, Unique};
+use crate::level::{Goal, Level, Mastery, Quests};
 use crate::semantic::Semantic;
 use crate::split::{Split, SplitSort};
-use crate::store::{PartnerKey, Store};
+use crate::store::Store;
 use anyhow::Result;
 use field::TextField;
 use index::SemanticIndex;
@@ -95,10 +97,12 @@ enum Action {
     ToggleSplit,
     /// What the box under Details shows: the word's bonuses, or the splits that use it.
     Side(word::TableKind),
-    ToggleBuiltOnly,
+    /// The list from its other end: the order's worst first.
+    ToggleReverse,
     SearchRow(usize),
     SearchAdjust(usize, Step),
-    SearchReset,
+    /// Put the search of that view back as it began.
+    SearchReset(Scope),
     /// A tick box or radio button on an advanced search row.
     SearchPick(usize, usize),
     /// Copy the advanced search's SQL to the clipboard.
@@ -143,6 +147,8 @@ enum Action {
     CommunalClear,
     CommunalReset,
     UsedRow(usize),
+    /// Open the used words with the cursor on that one.
+    UsedAt(usize),
     UsedRemove,
     UsedClear,
     /// Add the word typed in the used-words modal, whatever the filters say.
@@ -167,6 +173,12 @@ enum Action {
     Table(word::TableKind, UnitId),
     /// Turns the word's modal to another of the word's tabs.
     WordTab(word::Tab),
+    /// Open the popup of that quest of the level in play.
+    Quest(usize),
+    /// Search for the words that count towards the quest whose popup is open.
+    QuestSearch,
+    /// Say that quest is done.
+    QuestDone,
 }
 
 /// The things the scroll wheel can act on; it acts on whichever is under the pointer.
@@ -191,6 +203,8 @@ enum Pane {
     LevelModal,
     SearchModal,
     HelpModal,
+    /// A row of one line, cut off: the wheel turned sideways scrolls it.
+    Strip(strip::StripId),
 }
 
 /// The text boxes there are, wherever they are.
@@ -359,8 +373,8 @@ struct Asked {
 /// Which list it is, words or splits of the rack, and what is asked of that one alone.
 #[derive(PartialEq)]
 enum Mode {
-    Words { sort: Sort, bonus_only: bool },
-    Splits { sort: SplitSort, locked: Vec<UnitId> },
+    Words { sort: Order<Sort> },
+    Splits { sort: Order<SplitSort>, locked: Vec<UnitId> },
 }
 
 /// The row the cursor is on, to find again in a list found anew.
@@ -434,10 +448,20 @@ struct App {
     index: SemanticIndex,
     inputs: Inputs,
     sort: Sort,
+    /// The word list from its other end.
+    reverse: bool,
+    /// How far each row that scrolls sideways is scrolled.
+    strips: HashMap<strip::StripId, u16>,
     /// The player's own criteria; the level's rules come from `level`.
     search: Search,
     form: SearchForm,
     level: Option<Level>,
+    /// The quests of the level in play.
+    quests: Option<Quests>,
+    /// The quest whose popup is open, by its place among them.
+    quest_open: Option<usize>,
+    /// The used words as the quests last counted them.
+    made: Vec<UnitId>,
     built: Built,
     /// Options: the loadout as tiles, not a table.
     grid: bool,
@@ -534,6 +558,8 @@ impl App {
                 focus: Focus::Letters,
             },
             sort: Sort::default(),
+            reverse: false,
+            strips: HashMap::new(),
             search: Search::default(),
             form: SearchForm {
                 tab: search::Tab::default(),
@@ -544,6 +570,9 @@ impl App {
                 shown: None,
             },
             level: None,
+            quests: None,
+            quest_open: None,
+            made: Vec::new(),
             built: Built::default(),
             grid: true,
             grid_used: true,
@@ -657,6 +686,8 @@ impl App {
     fn bring(&mut self) {
         let starting = self.starting(self.level.as_ref());
         (self.built.used, self.built.brought) = (starting.clone(), starting);
+        // What a level starts with was not made in it: no quest counts it.
+        self.made.clone_from(&self.built.used);
         self.undo.clear();
     }
 
@@ -873,9 +904,9 @@ impl App {
     /// What the list is asked for now.
     fn asked(&self) -> Asked {
         let mode = if self.split.on {
-            Mode::Splits { sort: self.split.sort, locked: self.split.locked.clone() }
+            Mode::Splits { sort: self.split.order(), locked: self.split.locked.clone() }
         } else {
-            Mode::Words { sort: self.sort, bonus_only: self.built.only }
+            Mode::Words { sort: self.order() }
         };
         Asked {
             letters: self.inputs.letters.to_string(),
@@ -937,13 +968,7 @@ impl App {
     fn find_words(&mut self) -> Result<()> {
         self.split.beside = None;
         let filter = self.filter();
-        // "Bonus only" narrows the list to the mods with a bonus on something built.
-        let bonus_only = self.built.only && !self.built.best.is_empty();
-        let key = bonus_only.then_some(PartnerKey::Built(self.built.version));
-        if let Some(key) = key {
-            self.store.set_partners(key, &self.built.best)?;
-        }
-        let found = self.store.search(&self.db, &filter, self.sort, key, MAX_ROWS)?;
+        let found = self.store.search(&self.db, &filter, self.order(), None, MAX_ROWS)?;
         // Listed whether the level lets them be played or not: which it doesn't.
         self.list.barred = HashSet::new();
         if filter.search.meets.level != Tri::Yes {
@@ -951,7 +976,7 @@ impl App {
             allowed.search.meets.level = Tri::Yes;
             let allowed: HashSet<UnitId> = self
                 .store
-                .search(&self.db, &allowed, self.sort, key, usize::MAX >> 2)?
+                .search(&self.db, &allowed, self.order(), None, usize::MAX >> 2)?
                 .ids
                 .into_iter()
                 .collect();
@@ -999,10 +1024,14 @@ impl App {
         self.undo.push((id, taken));
     }
 
-    /// The orders the Sort modal offers now, and after them the bonus-only
-    /// tick box of the word list.
+    /// The orders the Sort modal offers now, and after them the tick box that turns one round.
     fn view_rows(&self) -> usize {
-        if self.split.on { SplitSort::ALL.len() } else { SORTS.len() + 1 }
+        1 + if self.split.on { SplitSort::ALL.len() } else { SORTS.len() }
+    }
+
+    /// The order of the word list.
+    fn order(&self) -> Order<Sort> {
+        Order { by: self.sort, reverse: self.reverse }
     }
 
     /// Takes back the last word built that is still in the used list: it
@@ -1044,6 +1073,7 @@ impl App {
         if !keep {
             self.bring();
         }
+        self.start_quests();
         self.used_changed();
         self.refresh();
     }

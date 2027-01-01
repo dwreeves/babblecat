@@ -103,6 +103,7 @@ impl App {
             // The quit question sits on top of whatever else is open.
             Action::Close if self.confirm_quit => self.confirm_quit = false,
             Action::Close if self.confirm_level.is_some() => self.confirm_level = None,
+            Action::Close if self.quest_open.is_some() => self.quest_open = None,
             Action::Close => self.popup = self.back.pop(),
             Action::Quit => self.quit = true,
             Action::Undo => self.undo_build(),
@@ -186,8 +187,9 @@ impl App {
                 self.keep_search_cursor();
                 self.refresh();
             }
-            Action::ToggleBuiltOnly => {
-                self.built.only = !self.built.only && !self.built.best.is_empty();
+            Action::ToggleReverse => {
+                let reverse = if self.split.on { &mut self.split.reverse } else { &mut self.reverse };
+                *reverse = !*reverse;
                 self.refresh();
             }
             Action::SearchRow(i) => self.form.cursor = i,
@@ -232,9 +234,12 @@ impl App {
                 // "Copied" only shows if it was.
                 self.copied = to_clipboard(&sql).is_ok().then_some(sql);
             }
-            Action::SearchReset => {
-                *self.scoped_mut() = self.default_search(self.scope);
+            Action::SearchReset(scope) => {
+                // Whichever view's search the modal is on, or was last.
+                let on = std::mem::replace(&mut self.scope, scope);
+                *self.scoped_mut() = self.default_search(scope);
                 self.search_changed();
+                self.scope = on;
             }
             Action::LevelLoad => {
                 let word = self.level_modal.input.to_string();
@@ -270,6 +275,10 @@ impl App {
                 if let Some(&id) = words.get(i) {
                     self.open_word(id);
                 }
+            }
+            Action::UsedAt(i) => {
+                self.perform(Action::Open(Popup::Used));
+                self.perform(Action::UsedRow(i));
             }
             Action::UsedRow(i) if self.on_loadout() => self.loadout_modal.cursor = i.min(LOADOUT_MAX - 1),
             Action::UsedRow(i) => self.used_modal.cursor = i,
@@ -312,17 +321,17 @@ impl App {
             Action::History(step) => self.history_step(step),
             Action::Table(kind, id) => self.open_table(kind, id),
             Action::WordTab(tab) => self.turn(tab),
+            Action::Quest(at) => self.open_quest_at(at),
+            Action::QuestSearch => self.hunt_quest(),
+            Action::QuestDone => self.finish_quest(),
         }
     }
 
     pub(super) fn view_action(&self, row: usize) -> Action {
         if self.split.on {
-            return SplitSort::ALL.get(row).map_or(Action::Nothing, |sort| Action::SetSplitSort(*sort));
+            return SplitSort::ALL.get(row).map_or(Action::ToggleReverse, |sort| Action::SetSplitSort(*sort));
         }
-        match SORTS.get(row) {
-            Some(sort) => Action::SetSort(*sort),
-            None => Action::ToggleBuiltOnly,
-        }
+        SORTS.get(row).map_or(Action::ToggleReverse, |sort| Action::SetSort(*sort))
     }
 
     pub(super) fn on_key(&mut self, key: KeyEvent) {
@@ -358,6 +367,9 @@ impl App {
                 (Ask::Used, KeyCode::Char('k' | 'K')) => Action::LevelKeep,
                 _ => Action::Close,
             });
+        }
+        if self.quest_open.is_some() {
+            return self.key_quest(key.code);
         }
         self.copied = None;
         let Some(popup) = self.popup else { return self.key_main(key) };
@@ -411,6 +423,9 @@ impl App {
         }
         if ctrl && code == KeyCode::Char('y') {
             return self.perform(Action::Talents);
+        }
+        if ctrl && code == KeyCode::Char('x') {
+            return self.perform(Action::Quest(0));
         }
         // Keys of the list and the panes, which the text box would otherwise take.
         match code {
@@ -505,7 +520,7 @@ impl App {
             return self.perform(Action::CopySearch);
         }
         if ctrl && code == KeyCode::Char('x') {
-            return self.perform(Action::SearchReset);
+            return self.perform(Action::SearchReset(self.scope));
         }
         if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
             let tabs = self.search_tabs();
@@ -656,8 +671,16 @@ impl App {
             _ => None,
         };
         if let Some(way) = sideways {
-            if let Some(Pane::Field { of, room, step }) = self.scrolls.at(at) {
-                self.typed_mut(of).scroll_by(way * step, usize::from(room));
+            match self.scrolls.at_where(at, |pane| matches!(pane, Pane::Field { .. } | Pane::Strip(_))) {
+                Some(Pane::Field { of, room, step }) => {
+                    self.typed_mut(of).scroll_by(way * step, usize::from(room));
+                }
+                // No further than its end: it is held to that when it is drawn.
+                Some(Pane::Strip(id)) => {
+                    let offset = self.strips.entry(id).or_default();
+                    *offset = offset.saturating_add_signed(i16::try_from(way * 3).unwrap_or(0));
+                }
+                _ => {}
             }
             return;
         }
@@ -684,9 +707,8 @@ impl App {
             _ => return,
         };
         // The wheel acts on the pane under the pointer. Offsets are clamped when drawn.
-        let Some(pane) = self.scrolls.at_where(at, |pane| !matches!(pane, Pane::Field { .. })) else {
-            return;
-        };
+        let upright = |pane: &Pane| !matches!(pane, Pane::Field { .. } | Pane::Strip(_));
+        let Some(pane) = self.scrolls.at_where(at, upright) else { return };
         let partners = self.partner_data().map_or(0, |d| d.order.len());
         let moved = |cursor: usize, len: usize| stepped(cursor, delta, len);
         match pane {
@@ -723,7 +745,7 @@ impl App {
                 self.used_modal.cursor = stepped(self.used_modal.cursor, row, self.built.used.len());
             }
             Pane::WordsModal => self.used_modal.cursor = moved(self.used_modal.cursor, self.built.used.len()),
-            Pane::Field { .. } => {}
+            Pane::Field { .. } | Pane::Strip(_) => {}
             Pane::UsedDetail => {
                 self.used_modal.detail.offset = moved(self.used_modal.detail.offset, usize::MAX);
             }

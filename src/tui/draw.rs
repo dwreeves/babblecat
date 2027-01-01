@@ -3,6 +3,7 @@
 use super::field::TextField;
 use super::glyph::{glyph_lines, glyph_small};
 use super::layout::{Linked, cells, centered, scrolled};
+use super::strip::{Strip, StripId};
 use super::table::WordTable;
 use super::theme::{
     self, ORANGE, accent, changed, dim, goal_line, kind_color, marks_line, pane, pct, styled, typing,
@@ -161,7 +162,7 @@ impl App {
         // The rack has a row of tiles to itself, however narrow the screen.
         let [inputs, level, status, used, body, footer] = Layout::vertical([
             Constraint::Length(if self.rack_look.tile().is_none() { 3 } else { 6 }),
-            Constraint::Length(1),
+            Constraint::Length(self.level_rows(f.area().width)),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(5),
@@ -198,6 +199,9 @@ impl App {
             Some(Popup::Loadout) => self.draw_loadout(f),
             Some(Popup::Word) => self.draw_word_modal(f),
             Some(Popup::Help) => self.draw_help(f),
+        }
+        if self.quest_open.is_some() {
+            self.draw_quest(f);
         }
         if self.confirm_level.is_some() {
             self.draw_confirm_level(f);
@@ -353,61 +357,46 @@ impl App {
         }
     }
 
-    fn draw_level_line(&mut self, f: &mut Frame, area: Rect) {
-        self.hits.add(area, Action::Open(Popup::Level));
-        let mut spans = vec![Span::styled(" Level: ", dim())];
-        match &self.level {
-            None => spans.push(Span::raw("(not set)")),
-            Some(l) => {
-                spans.push(Span::styled(l.word.clone(), changed()));
-                spans.push(Span::raw(format!(" ({})", l.difficulty)));
-            }
-        }
-        f.render_widget(Paragraph::new(Line::from(spans)), area);
-    }
-
     fn draw_status(&mut self, f: &mut Frame, area: Rect) {
-        let mut spans = Vec::new();
-        spans.extend([
-            Span::styled(" Sort: ", dim()),
-            Span::raw(if self.split.on { self.split.sort.label() } else { self.sort.label() }),
-            Span::styled("   Search: ", dim()),
-            match self.search_summary() {
-                None => Span::raw("(all)"),
-                Some(summary) => Span::styled(summary, changed()),
-            },
-            Span::styled("   Matches: ", dim()),
-            Span::raw(if self.list.total > self.list_len() {
-                format!("{} (top {} listed)", self.list.total, self.list_len())
-            } else {
-                self.list.total.to_string()
-            }),
-        ]);
-        // Sort and Search each open their modal.
-        let mut x = area.x;
-        for (pair, popup) in spans.chunks(2).zip([Popup::View, Popup::Search]) {
-            let w = cells(pair.iter().map(Span::width).sum());
-            self.hits.add(Rect::new(x, area.y, w, 1).intersection(area), Action::Open(popup));
-            x += w;
+        let mut row = Strip::default();
+        let (sort, reverse) = if self.split.on {
+            (self.split.sort.label(), self.split.reverse)
+        } else {
+            (self.sort.label(), self.reverse)
+        };
+        let sort = if reverse { format!("{sort} (reversed)") } else { sort.to_string() };
+        // Search and Sort each open their modal.
+        let summary = self.search_summary();
+        let set = summary.is_some();
+        let summary = summary.map_or(Span::raw("(all)"), |summary| Span::styled(summary, changed()));
+        row.link([Span::styled(" Search: ", dim()), summary], Action::Open(Popup::Search));
+        if set {
+            row.push(" ");
+            let reset = Span::styled(" Reset ", theme::button());
+            row.link([reset], Action::SearchReset(super::Scope::Main));
         }
+        row.link([Span::styled("   Sort: ", dim()), Span::raw(sort)], Action::Open(Popup::View));
+        row.push(Span::styled("   Matches: ", dim()));
+        row.push(if self.list.total > self.list_len() {
+            format!("{} (top {} listed)", self.list.total, self.list_len())
+        } else {
+            self.list.total.to_string()
+        });
         if self.split.on && self.split.cut {
-            spans.push(Span::styled("   Search cut short", accent()));
-        }
-        if self.built.only && !self.split.on {
-            spans.push(Span::styled("   Bonus only", accent()));
+            row.push(Span::styled("   Search cut short", accent()));
         }
         if self.store.known_only {
-            spans.push(Span::styled("   Known only", accent()));
+            row.push(Span::styled("   Known only", accent()));
         }
         if let Some(e) = self.list.error.as_ref().filter(|_| self.inputs.condition.is_empty()) {
-            spans.push(Span::styled(format!("   Search failed: {e}"), theme::error()));
+            row.push(Span::styled(format!("   Search failed: {e}"), theme::error()));
         }
         if let Some(e) = &self.index.error {
-            spans.push(Span::styled(format!("   Semantic bonuses unavailable: {e}"), theme::error()));
+            row.push(Span::styled(format!("   Semantic bonuses unavailable: {e}"), theme::error()));
         } else if let Some(done) = self.index.building() {
-            spans.push(Span::styled(format!("   Building semantic index {done}%"), dim()));
+            row.push(Span::styled(format!("   Building semantic index {done}%"), dim()));
         }
-        f.render_widget(Paragraph::new(Line::from(spans)), area);
+        self.strip(f, area, StripId::Status, row);
     }
 
     /// The advanced search in a few words; `None` when nothing is set.
@@ -446,13 +435,16 @@ impl App {
 
     fn draw_used_line(&mut self, f: &mut Frame, area: Rect) {
         self.hits.add(area, Action::Open(Popup::Used));
-        let mut spans = vec![Span::styled(format!(" Used ({}): ", self.built.used.len()), dim())];
-        for &id in &self.built.used {
+        let mut row = Strip::default();
+        row.push(Span::styled(format!(" Used ({}): ", self.built.used.len()), dim()));
+        // A click on a word opens them with the cursor on it.
+        for (n, &id) in self.built.used.iter().enumerate() {
             let u = self.unit(id);
-            spans.push(Span::styled(u.word.to_uppercase(), Style::new().fg(kind_color(u.kind()))));
-            spans.push(Span::raw("  "));
+            let word = Span::styled(u.word.to_uppercase(), Style::new().fg(kind_color(u.kind())));
+            row.link([word], Action::UsedAt(n));
+            row.push("  ");
         }
-        f.render_widget(Paragraph::new(Line::from(spans)), area);
+        self.strip(f, area, StripId::Used, row);
     }
 
     fn draw_list(&mut self, f: &mut Frame, area: Rect) {

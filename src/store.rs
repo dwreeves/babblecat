@@ -21,7 +21,7 @@
 //! as well.
 
 use crate::data::{Body, Db, Unit, UnitId};
-use crate::filter::{Double, Edge, Filter, LevelSearch, Rules, Search, Sort, Status, Tri, WordKind};
+use crate::filter::{Double, Edge, Filter, LevelSearch, Order, Rules, Search, Sort, Status, Tri, WordKind};
 use crate::level::{GoalRow, Starters};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -40,9 +40,6 @@ pub(crate) trait Engine {
 
     /// Adds rows (word id, fraction) to `partners` under `owner`.
     fn add_partners(&self, owner: u32, rows: &[(u32, f64)]) -> Result<()>;
-
-    /// Empties `partners`.
-    fn clear_partners(&self) -> Result<()>;
 
     /// Adds rows to `goals`.
     fn add_goals(&self, rows: &[GoalRow]) -> Result<()> {
@@ -170,7 +167,7 @@ const CONDITION_WORDS: [&str; 28] = [
 
 /// What players call a column that has another name: the game's own
 /// abbreviations, and the short form of a longer name.
-const ALIASES: [(&str, &str); 34] = [
+const ALIASES: [(&str, &str); 36] = [
     ("hp", "health"),
     ("dmg", "damage"),
     ("atk_spd", "attack_speed"),
@@ -185,7 +182,9 @@ const ALIASES: [(&str, &str); 34] = [
     ("armour", "armor"),
     ("shred", "armor_shred"),
     ("heal", "heal_aura"),
+    ("healing", "heal_aura"),
     ("burn", "burn_aura"),
+    ("burning", "burn_aura"),
     ("harvest", "harvest_amount"),
     ("hrv", "harvest_amount"),
     ("hrv_spd", "harvest_speed"),
@@ -395,6 +394,9 @@ impl Conditions {
         }
         if s.same_ends {
             self.push("left(word, 1) = right(word, 1)");
+        }
+        if s.bonus {
+            self.push(format!("id IN (SELECT id FROM partners WHERE owner = {BUILT})"));
         }
         let flags = [(s.adjacent, "adjacent_double"), (s.palindrome, "palindrome"), (s.cursed, "cursed")];
         for (flag, column) in flags {
@@ -698,20 +700,20 @@ pub(crate) struct Found {
 pub(crate) enum PartnerKey {
     /// The partners of one word.
     Word(UnitId),
-    /// The mods with a bonus on anything built, as of this version of the built list.
-    Built(u32),
 }
 
 impl PartnerKey {
-    /// The `owner` column. Built lists sit far above any word id.
+    /// The `owner` column.
     fn owner(self) -> u32 {
-        const BUILT_BASE: u32 = 2_000_000_000;
         match self {
             PartnerKey::Word(id) => id.raw(),
-            PartnerKey::Built(version) => BUILT_BASE.wrapping_add(version),
         }
     }
 }
+
+/// The `owner` of the words with a bonus on a used word, far above any word
+/// id: the list a search for such words is of.
+const BUILT: u32 = 2_000_000_000;
 
 /// The in-memory database. See the module documentation for its tables.
 pub(crate) struct Store {
@@ -857,7 +859,7 @@ impl Store {
             return Ok(());
         }
         if self.partner_lists.len() >= MAX_PARTNER_LISTS {
-            self.engine.clear_partners()?;
+            self.engine.exec(&format!("DELETE FROM partners WHERE owner <> {BUILT}"))?;
             self.partner_lists.clear();
         }
         let rows: Vec<(u32, f64)> = partners.iter().map(|(id, f)| (id.raw(), f64::from(*f))).collect();
@@ -866,13 +868,21 @@ impl Store {
         Ok(())
     }
 
-    /// Words passing `filter`, best first. With `partners`, only the words of
+    /// Says which words have a bonus on a used word (word -> fraction of the
+    /// full bonus): what a search that asks for such words finds.
+    pub(crate) fn set_built(&mut self, partners: &HashMap<UnitId, f32>) -> Result<()> {
+        self.engine.exec(&format!("DELETE FROM partners WHERE owner = {BUILT}"))?;
+        let rows: Vec<(u32, f64)> = partners.iter().map(|(id, f)| (id.raw(), f64::from(*f))).collect();
+        self.engine.add_partners(BUILT, &rows)
+    }
+
+    /// Words passing `filter`, best first by `sort`. With `partners`, only the words of
     /// that list (see `set_partners`), sorted by bonus before anything else.
     pub(crate) fn search(
         &self,
         db: &Db,
         filter: &Filter,
-        sort: Sort,
+        sort: impl Into<Order<Sort>>,
         partners: Option<PartnerKey>,
         limit: usize,
     ) -> Result<Found> {
@@ -886,21 +896,24 @@ impl Store {
         let mut order = Vec::new();
         if let Some(key) = partners {
             from += &format!(" JOIN partners p ON p.id = w.id AND p.owner = {}", key.owner());
-            order.push("p.fraction DESC");
+            order.push("p.fraction DESC".to_string());
         }
-        match (sort, filter.stat.split_whitespace().next()) {
+        let Order { by, reverse } = sort.into();
+        // Turned round, every key of the order is: the list is the same one, from its other end.
+        let (down, up) = if reverse { ("ASC", "DESC") } else { ("DESC", "ASC") };
+        match (by, filter.stat.split_whitespace().next()) {
             (Sort::Stat, Some(term)) => {
                 from += " LEFT JOIN (SELECT id, arg_min(value, seq) AS v FROM effects \
                          WHERE contains(stat, ?) GROUP BY id) s ON s.id = w.id";
                 params.push(term.to_string());
-                order.push("s.v DESC");
+                order.push(format!("s.v {down}"));
             }
-            (Sort::Rating | Sort::Stat, _) => order.push("w.rating DESC"),
-            (Sort::Points, _) => order.push("w.points DESC"),
-            (Sort::Length, _) => order.push("w.len DESC"),
+            (Sort::Rating | Sort::Stat, _) => order.push(format!("w.rating {down}")),
+            (Sort::Points, _) => order.push(format!("w.points {down}")),
+            (Sort::Length, _) => order.push(format!("w.len {down}")),
             (Sort::Alpha, _) => {}
         }
-        order.push("w.word");
+        order.push(format!("w.word {up}"));
         params.extend(conditions.params.iter().cloned());
         // One pass: the window count is the number of matches before LIMIT.
         let sql = format!(
@@ -1354,10 +1367,40 @@ mod tests {
 
         // The bigger bonus comes first, whatever the sort.
         let (fry, hot) = (db.get("fry").unwrap().0, db.get("hot").unwrap().0);
-        let key = PartnerKey::Built(1);
+        let key = PartnerKey::Word(fry);
         store.set_partners(key, &HashMap::from([(fry, 0.7), (hot, 1.0)])).unwrap();
         let got = store.search(&db, &Filter::default(), Sort::Alpha, Some(key), 100).unwrap();
         assert_eq!(got.ids, [hot, fry]);
+    }
+
+    #[test]
+    fn a_search_asks_for_a_bonus_on_a_used_word() {
+        let db = fixture();
+        let mut store = Store::new(&db).unwrap();
+        let bonus = Filter { search: Search { bonus: true, ..Search::default() }, ..Filter::default() };
+        let found = |store: &Store| store.search(&db, &bonus, Sort::Alpha, None, 100).unwrap().ids;
+        // Nothing is used: nothing has a bonus on it.
+        assert!(found(&store).is_empty());
+        let (fry, hot, old) = (db.get("fry").unwrap().0, db.get("hot").unwrap().0, db.get("old").unwrap().0);
+        store.set_built(&HashMap::from([(fry, 0.7), (hot, 1.0)])).unwrap();
+        assert_eq!(found(&store), [fry, hot]);
+        // The list is the latest one; a word's own list is none of it.
+        store.set_built(&HashMap::from([(old, 0.5)])).unwrap();
+        store.set_partners(PartnerKey::Word(old), &HashMap::from([(fry, 1.0)])).unwrap();
+        assert_eq!(found(&store), [old]);
+    }
+
+    #[test]
+    fn an_order_turns_round() {
+        let db = fixture();
+        let store = Store::new(&db).unwrap();
+        let towers = Filter { kind: Some(WordKind::Tower), ..Filter::default() };
+        for by in [Sort::Rating, Sort::Points, Sort::Length, Sort::Alpha] {
+            let found = |reverse| store.search(&db, &towers, Order { by, reverse }, None, 100).unwrap().ids;
+            let mut turned = found(true);
+            turned.reverse();
+            assert_eq!(found(false), turned, "{by:?}");
+        }
     }
 
     #[test]

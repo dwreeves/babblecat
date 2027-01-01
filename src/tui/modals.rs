@@ -4,14 +4,15 @@ use super::draw::Button;
 use super::glyph::{big_text, glyph_lines};
 use super::layout::{Window, cells, scrolled, wrap_around};
 use super::search::{self, FIELDS, Field, FieldView, Mark, Pick, SEARCH_ROWS, STAT_COLUMNS};
+use super::strip::StripId;
 use super::table::WordTable;
 use super::theme::{self, ORANGE, changed, dim, pane, styled, typing};
 use super::tiles::{DOWN_MOST, Fit, TILE_ROWS, Tiles, width_of};
 use super::{Action, App, Ask, Detail, OPTIONS, Pane, Popup, SORTS, Scope, Step, Typed};
-use crate::data::{Unit, capitalized, stat_name};
+use crate::data::{Db, Unit, capitalized, stat_name};
 use crate::filter::{Rules, Tri};
-use crate::level::Level;
 use crate::level::Mod;
+use crate::level::{Level, Quests};
 use crate::split::SplitSort;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -68,11 +69,11 @@ impl App {
         let beside =
             Rect::new(input.right() + 1, inner.y + 1, inner.width.saturating_sub(input.width + 1), 1);
         let beside = beside.intersection(inner);
-        f.render_widget(Paragraph::new(Line::from(spans)), beside);
         self.hits.add(beside, Action::Open(Popup::Loadout));
+        self.strip(f, beside, StripId::Loadout, spans.into());
         let under = Rect { y: beside.y + 1, ..beside }.intersection(inner);
-        f.render_widget(Paragraph::new(Line::from(self.talent_spans())), under);
         self.hits.add(under, Action::Talents);
+        self.strip(f, under, StripId::Talents, self.talent_spans().into());
         if typed.is_empty() {
             return;
         }
@@ -92,7 +93,7 @@ impl App {
             inner.height.saturating_sub(5),
         );
         let unlocks = self.db.get(&level.word);
-        let preview = LevelPreview::new(&level, unlocks.map(|(_, unit)| unit), page.width);
+        let preview = LevelPreview::new(&level, &self.db, unlocks.map(|(_, unit)| unit), page.width);
         let (skip, more) = preview.show(f, page, self.level_modal.offset);
         self.level_modal.offset = skip;
         // The building it unlocks opens as a word.
@@ -208,7 +209,7 @@ impl App {
             button_row(inner),
             &[
                 Button::new(copy, "^Y", Action::CopySearch),
-                Button::new("Reset", "^X", Action::SearchReset),
+                Button::new("Reset", "^X", Action::SearchReset(self.scope)),
                 CLOSE,
             ],
         );
@@ -338,18 +339,17 @@ impl App {
         let inner = self.modal(f, " Sort ".into(), 56, cells(SORTS.len() + 1) + 7);
         let line = |y: u16| Rect::new(inner.x + 1, y, inner.width.saturating_sub(1), 1).intersection(inner);
         f.render_widget(Paragraph::new("Sort by").style(dim()), line(inner.y));
-        // The orders, a gap, then the bonus-only tick box.
+        // The orders, a gap, then the tick box that turns the one picked round.
         let radio = |on: bool, label: &str| format!("({}) {label}", if on { "o" } else { " " });
-        let labels: Vec<String> = if self.split.on {
-            SplitSort::ALL.into_iter().map(|s| radio(self.split.sort == s, s.label())).collect()
+        let (labels, reverse): (Vec<String>, bool) = if self.split.on {
+            let sorts = SplitSort::ALL.into_iter();
+            (sorts.map(|s| radio(self.split.sort == s, s.label())).collect(), self.split.reverse)
         } else {
-            SORTS.into_iter().map(|s| radio(self.sort == s, s.label())).collect()
+            (SORTS.into_iter().map(|s| radio(self.sort == s, s.label())).collect(), self.reverse)
         };
+        let after = inner.y + 2 + cells(labels.len());
         let mut rows: Vec<(u16, String)> = (inner.y + 1..).zip(labels).collect();
-        if !self.split.on {
-            let after = inner.y + 2 + cells(SORTS.len());
-            rows.push((after, format!("[{}] Only words with a bonus", tick(self.built.only))));
-        }
+        rows.push((after, format!("[{}] Reverse order", tick(reverse))));
         for (row, (y, text)) in rows.into_iter().enumerate() {
             f.render_widget(Paragraph::new(text).style(theme::cursor(row == self.sort_cursor)), line(y));
             let action = self.view_action(row);
@@ -523,8 +523,8 @@ pub(super) struct LevelPreview {
 
 impl LevelPreview {
     /// The preview of `level`; with `unlocks`, the building it unlocks under it.
-    pub(super) fn new(level: &Level, unlocks: Option<&Unit>, width: u16) -> LevelPreview {
-        let summary = level_summary(level, width);
+    pub(super) fn new(level: &Level, db: &Db, unlocks: Option<&Unit>, width: u16) -> LevelPreview {
+        let summary = level_summary(level, db, width);
         let definition = unlocks.filter(|unit| !unit.definition.is_empty()).map(|unit| {
             let line = Line::from(vec![
                 Span::raw("Definition: "),
@@ -583,8 +583,8 @@ impl LevelPreview {
     }
 }
 
-/// The level's name in block letters, its difficulty line and its modifiers.
-fn level_summary(level: &Level, width: u16) -> Vec<Line<'static>> {
+/// The level's name in block letters, its difficulty line, its modifiers and its major quest.
+fn level_summary(level: &Level, db: &Db, width: u16) -> Vec<Line<'static>> {
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let blue = Style::new().fg(Color::Rgb(142, 185, 255));
     let mut lines: Vec<Line> = Vec::new();
@@ -615,6 +615,11 @@ fn level_summary(level: &Level, width: u16) -> Vec<Line<'static>> {
         lines.push(Line::styled("(none)", dim()));
     }
     lines.push(Line::default());
+    if let Some(quest) = Quests::major(level, db) {
+        let mark = Span::styled("\u{25a0} ", Style::new().fg(ORANGE));
+        lines.extend([Line::from("Major Quest:"), Line::from(vec![mark, Span::raw(quest.title())])]);
+        lines.push(Line::default());
+    }
     lines
 }
 

@@ -62,6 +62,8 @@ pub(crate) struct Db {
     pub(crate) cursed: HashSet<String>,
     /// Mods that are sometimes nouns; the game words their rejection differently.
     noun_mods: HashSet<String>,
+    /// The words a mystery-word quest picks from, in the game's order.
+    pub(crate) quest_words: Vec<String>,
     /// What the player has done, as of this start.
     pub(crate) save: Save,
     pub(crate) paths: GamePaths,
@@ -90,6 +92,13 @@ fn read_words(path: &Path) -> HashSet<String> {
     word_list(&std::fs::read_to_string(path).unwrap_or_default())
 }
 
+/// The words of a word list file, in the file's order.
+fn read_ordered(path: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let words = text.lines().map(|l| l.trim().to_lowercase());
+    words.filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+}
+
 /// The words of a word list file's text.
 fn word_list(text: &str) -> HashSet<String> {
     text.lines()
@@ -107,6 +116,7 @@ struct Parts {
     blacklist: HashSet<String>,
     cursed: HashSet<String>,
     noun_mods: HashSet<String>,
+    quest_words: Vec<String>,
     save: Save,
     paths: GamePaths,
 }
@@ -237,13 +247,15 @@ impl Db {
             blacklist: read_words(&dir.join("blacklist.txt")),
             cursed: read_words(&dir.join("cursed_words.txt")),
             noun_mods: read_words(&dir.join("noun_mods.txt")),
+            quest_words: read_ordered(&dir.join("definition_quest_words.txt")),
             save,
             paths,
         })
     }
 
     fn build(parts: Parts) -> Result<Db> {
-        let Parts { catalog, definitions, balance, blacklist, cursed, noun_mods, save, paths } = parts;
+        let Parts { catalog, definitions, balance, blacklist, cursed, noun_mods, quest_words, save, paths } =
+            parts;
         let standards = Standards::new(&catalog.defaults, &balance);
         let costs: HashMap<&str, f32> =
             balance.cost.iter().filter(|c| c.value > 0.0).map(|c| (c.stat.as_str(), c.value)).collect();
@@ -279,7 +291,9 @@ impl Db {
             unit.color = color::body_color(&unit, cursed.contains(&unit.word), cost);
             units.push(unit);
         }
-        Ok(Db::assemble(units, blacklisted, cursed, noun_mods, save, paths))
+        let mut db = Db::assemble(units, blacklisted, cursed, noun_mods, save, paths);
+        db.quest_words = quest_words;
+        Ok(db)
     }
 
     /// The database of words already made, the mastered buildings of `save`
@@ -297,7 +311,17 @@ impl Db {
             .enumerate()
             .filter_map(|(n, unit)| Some((unit.word.clone(), UnitId::from_index(n)?)))
             .collect();
-        let mut db = Db { units, index, blacklisted, cursed, noun_mods, save, paths, plain: HashMap::new() };
+        let mut db = Db {
+            units,
+            index,
+            blacklisted,
+            cursed,
+            noun_mods,
+            quest_words: Vec::new(),
+            save,
+            paths,
+            plain: HashMap::new(),
+        };
         db.set_mastery(MasteryStats::Auto);
         db
     }

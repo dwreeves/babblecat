@@ -93,10 +93,6 @@ impl Engine for Duck {
         .map_err(js)
     }
 
-    fn clear_partners(&self) -> Result<()> {
-        exec("DELETE FROM partners").map_err(js)
-    }
-
     fn exec(&self, sql: &str) -> Result<()> {
         exec(sql).map_err(js)
     }

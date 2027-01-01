@@ -1,0 +1,5 @@
+# The words a mystery-word quest picks from.
+soup
+fire
+stone
+farm

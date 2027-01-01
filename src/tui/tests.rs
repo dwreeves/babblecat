@@ -260,18 +260,35 @@ fn sort_modal() {
     press(&mut app, KeyCode::Enter);
     assert_eq!((app.popup, Some(app.sort)), (None, SORTS.get(1).copied()));
 
-    // "Only words with a bonus" needs something built to have a bonus with.
+    // The order turns round: the list is the same one, from its other end.
+    let was: Vec<String> = listed(&app).into_iter().map(str::to_string).collect();
     ctrl(&mut app, 'k');
-    click(&mut app, "] Only words with a bonus");
-    assert!(!app.built.only);
-    click(&mut app, "Close Esc");
-    assert_eq!(app.popup, None);
+    click(&mut app, "[ ] Reverse order");
+    assert!(app.reverse && screen(&mut app).contains("[\u{2713}] Reverse order"));
+    press(&mut app, KeyCode::Esc);
+    assert!(screen(&mut app).contains("(reversed)"));
+    let mut now: Vec<String> = listed(&app).into_iter().map(str::to_string).collect();
+    now.reverse();
+    assert_eq!(now, was);
+    ctrl(&mut app, 'k');
+    press(&mut app, KeyCode::End);
+    for _ in 0..SORTS.len() {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.reverse && app.popup.is_none());
+
+    // Words with a bonus on a used word are the search's to ask for, not the order's.
+    ctrl(&mut app, 'k');
+    assert!(!screen(&mut app).contains("with a bonus"));
+    press(&mut app, KeyCode::Esc);
+    app.search.bonus = true;
+    app.refresh();
+    assert_eq!(app.list.total, 0);
     let soup = id_of(&app, "soup");
     app.build(soup);
-    ctrl(&mut app, 'k');
-    click(&mut app, "] Only words with a bonus");
-    press(&mut app, KeyCode::Esc);
-    assert!(app.built.only && screen(&mut app).contains("Bonus only"));
+    assert!(screen(&mut app).contains("Search: Bonus with a used word"));
+    app.perform(Action::SetSort(Sort::Alpha));
     let mut got = listed(&app);
     got.sort_unstable();
     assert_eq!(got, ["burn", "fry", "hot", "new"]);
@@ -2501,4 +2518,228 @@ fn the_loadout_search_begins_unlocked() {
     ctrl(&mut app, 'r');
     ctrl(&mut app, 'x');
     assert_eq!(app.loadout_search, app.default_search(Scope::Loadout));
+}
+
+/// The quests on the level's line, as the screen shows them.
+fn quests_shown(app: &mut App, width: u16) -> Vec<String> {
+    let shown = screen_sized(app, width, 36);
+    let line = shown.lines().find(|line| line.contains("Quests: ")).expect("no quests on screen");
+    let quests = line.split("Quests: ").nth(1).unwrap();
+    quests.trim().split("   ").map(str::to_string).collect()
+}
+
+#[test]
+fn a_level_shows_its_quests() {
+    let mut app = fixture_app();
+    assert!(!screen(&mut app).contains("Quests:"));
+    app.load_level("stone", false);
+    let titles: Vec<String> = app.quests().iter().map(crate::level::Quest::title).collect();
+    assert_eq!(titles.len(), 3);
+    // Beside the level where there is room, under it where there is not.
+    assert_eq!(quests_shown(&mut app, 150), titles);
+    assert_eq!(find(&mut app, "Quests: ").1, find(&mut app, "Level: ").1);
+    let narrow = screen_sized(&mut app, 70, 36);
+    let row = |text: &str| narrow.lines().position(|line| line.contains(text)).unwrap();
+    assert_eq!(quests_shown(&mut app, 70), titles);
+    assert_eq!(row(" Quests: "), row(" Level: ") + 1);
+    assert_eq!(row(" Search: "), row(" Level: ") + 2);
+
+    // A click on a quest opens its popup; one anywhere else on the line, the level.
+    click(&mut app, &titles[1]);
+    assert_eq!((app.quest_open, app.popup), (Some(1), None));
+    let shown = screen(&mut app);
+    assert!(shown.contains(&format!(" {} (0/", titles[1])), "{shown}");
+    assert!(shown.contains("Search for words S") && shown.contains("Mark as completed M"));
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.quest_open, Some(0));
+    assert!(screen(&mut app).contains("Major quest"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.quest_open, None);
+    click(&mut app, "Level: ");
+    assert_eq!(app.popup, Some(Popup::Level));
+    press(&mut app, KeyCode::Esc);
+    ctrl(&mut app, 'x');
+    assert_eq!(app.quest_open, Some(0));
+
+    // The major quest is only ever said to be done, and stays; a minor one makes way.
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.quest_open.is_none() && app.quests()[0].done());
+    assert_eq!(quests_shown(&mut app, 150), titles);
+    click(&mut app, &titles[1]);
+    click(&mut app, "Mark as completed");
+    let now: Vec<String> = app.quests().iter().map(crate::level::Quest::title).collect();
+    assert_eq!((&now[..2], app.quest_open), (&[titles[0].clone(), titles[2].clone()][..], None));
+    assert!(!titles.contains(&now[2]));
+
+    // Another level, other quests; none, none.
+    app.load_level("", false);
+    assert!(app.quests().is_empty() && !screen(&mut app).contains("Quests:"));
+}
+
+/// Finds a level of the fixture with a minor quest `wanted` picks, and opens its popup.
+fn quest_where(app: &mut App, wanted: impl Fn(&crate::level::Quest) -> bool) -> usize {
+    let words: Vec<String> = app.db.units().map(|unit| unit.word.clone()).collect();
+    for word in words {
+        app.load_level(&word, false);
+        for _ in 0..13 {
+            if let Some(at) = app.quests().iter().position(|quest| !quest.major && wanted(quest)) {
+                app.perform(Action::Quest(at));
+                return at;
+            }
+            app.perform(Action::Quest(1));
+            app.perform(Action::QuestDone);
+        }
+    }
+    panic!("no level has that quest");
+}
+
+#[test]
+fn a_quest_searches_and_counts_words() {
+    let mut app = fixture_app();
+    app.built.loadout.clear();
+    type_text(&mut app, "bananadrillabilities");
+    click(&mut app, "Condition");
+    type_text(&mut app, "len > 3");
+    click(&mut app, "Pattern");
+    type_text(&mut app, "zz");
+    app.search.cursed = Tri::Yes;
+    let at = quest_where(&mut app, |quest| quest.title() == "2 TRIPLE-LETTER WORDS");
+    // Its search takes the place of the pattern and the advanced search; the condition stays.
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!((app.quest_open, app.inputs.glob.as_str()), (None, ""));
+    assert_eq!(app.inputs.condition.as_str(), "len > 3");
+    let asked = Search { repeated: 1, repeat_times: 3, ..Search::default() };
+    assert_eq!(app.search, asked);
+    assert!(screen(&mut app).contains("Search: 1 repeated x3"));
+    let found: BTreeSet<&str> = listed(&app).into_iter().collect();
+    assert!(found.is_subset(&BTreeSet::from(["banana", "drillabilities"])) && !found.is_empty());
+
+    // A word built counts; taken back, it no longer does.
+    let banana = id_of(&app, "banana");
+    app.build(banana);
+    assert_eq!((app.quests()[at].progress(), app.quests()[at].done()), (1, false));
+    app.build(banana);
+    assert!(app.quests()[at].done());
+    app.perform(Action::Quest(at));
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("2 TRIPLE-LETTER WORDS (2/2)") && shown.contains("Mark as completed M"),
+        "{shown}"
+    );
+    press(&mut app, KeyCode::Esc);
+    app.undo_build();
+    // The bar at the top of the popup: a slice to each word asked for, the first one filled.
+    app.perform(Action::Quest(at));
+    let mut terminal = Terminal::new(TestBackend::new(150, 36)).unwrap();
+    terminal.draw(|f| app.draw(f)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let bar: Vec<_> = buffer.content().iter().filter(|cell| cell.symbol() == "\u{2501}").collect();
+    let orange = bar.iter().filter(|cell| cell.fg == theme::ORANGE).count();
+    let white = bar.iter().filter(|cell| cell.fg == ratatui::style::Color::White).count();
+    assert_eq!((orange, white), (27, 26));
+    app.build(banana);
+    press(&mut app, KeyCode::Esc);
+    app.undo_build();
+    assert_eq!(app.quests()[at].progress(), 1);
+    app.perform(Action::UsedClear);
+    assert_eq!(app.quests()[at].progress(), 0);
+
+    // A quest no word counts towards has no search.
+    let at = quest_where(&mut app, |quest| quest.hunt().is_none());
+    let was = app.search.clone();
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!((app.quest_open, &app.search), (Some(at), &was));
+
+    // The mystery word is searched for by name.
+    quest_where(&mut app, |quest| quest.title() == "MYSTERY WORD");
+    assert!(screen(&mut app).contains("-letter word whose definition is:"));
+    click(&mut app, "Search for words");
+    assert!(["soup", "fire", "stone"].contains(&app.inputs.glob.as_str()));
+}
+
+/// What a level starts with was not made in it.
+#[test]
+fn the_loadout_counts_towards_no_quest() {
+    let mut app = fixture_app();
+    let banana = id_of(&app, "banana");
+    app.built.loadout = vec![banana];
+    quest_where(&mut app, |quest| quest.title() == "2 TRIPLE-LETTER WORDS");
+    assert!(app.built.used.contains(&banana));
+    assert!(app.quests().iter().all(|quest| quest.progress() == 0));
+}
+
+/// The wheel turned sideways over the row drawn at `row`, `ticks` times.
+fn wheel(app: &mut App, row: usize, kind: MouseEventKind, ticks: usize) {
+    for _ in 0..ticks {
+        mouse(app, kind, 10, row);
+    }
+}
+
+#[test]
+fn a_row_cut_off_scrolls_sideways() {
+    let mut app = fixture_app();
+    app.load_level("stone", false);
+    let titles: Vec<String> = app.quests().iter().map(crate::level::Quest::title).collect();
+    // Too long for the screen, the quests are cut off, with an arrow where there is more.
+    let row = |app: &mut App| {
+        let shown = screen_sized(app, 40, 36);
+        let at = shown.lines().position(|line| line.contains(&titles[0]) || line.contains('\u{25c0}'));
+        (at.unwrap(), shown.lines().nth(at.unwrap()).unwrap().to_string())
+    };
+    let (at, line) = row(&mut app);
+    assert!(line.starts_with(" Quests: ") && line.ends_with('\u{25b6}') && !line.contains(&titles[2]));
+    // The wheel brings the rest in, no further than its end, and back.
+    wheel(&mut app, at, MouseEventKind::ScrollRight, 40);
+    let (_, line) = row(&mut app);
+    // The arrow is at the row's first column, as on the rows under it.
+    assert!(line.starts_with('\u{25c0}') && line.trim_end().ends_with(&titles[2]), "{line}");
+    assert!(!line.contains("Quests:"));
+    // A click finds the quest where it is now.
+    let column = line.split(&titles[2]).next().unwrap().chars().count();
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column + 1, at);
+    assert_eq!(app.quest_open, Some(2));
+    press(&mut app, KeyCode::Esc);
+    wheel(&mut app, at, MouseEventKind::ScrollLeft, 40);
+    assert!(row(&mut app).1.starts_with(" Quests: "));
+    // A row that fits stays where it is.
+    screen(&mut app);
+    wheel(&mut app, at, MouseEventKind::ScrollRight, 5);
+    assert!(screen(&mut app).contains(" Level: STONE"));
+}
+
+#[test]
+fn the_search_resets_from_its_row() {
+    let mut app = fixture_app();
+    assert!(!screen(&mut app).contains("Reset"));
+    app.search.cursed = Tri::Yes;
+    type_text(&mut app, "dire");
+    click(&mut app, "Pattern");
+    type_text(&mut app, "d");
+    app.refresh();
+    assert!(screen(&mut app).contains("Search: Cursed  Reset    Sort"));
+    click(&mut app, "Reset");
+    // The advanced search alone: the rack and the pattern are as they were.
+    assert_eq!((&app.search, app.popup), (&Search::default(), None));
+    assert_eq!((app.inputs.letters.as_str(), app.inputs.glob.as_str()), ("DIRE", "d"));
+    assert!(screen(&mut app).contains("Search: (all)   Sort"));
+}
+
+#[test]
+fn a_used_word_opens_them_on_it() {
+    let mut app = fixture_app();
+    app.built.loadout.clear();
+    app.bring();
+    for word in ["soup", "fire", "stone"] {
+        let id = id_of(&app, word);
+        app.build(id);
+    }
+    click(&mut app, "FIRE  STONE");
+    assert_eq!((app.popup, app.used_modal.cursor), (Some(Popup::Used), 1));
+    press(&mut app, KeyCode::Esc);
+    click(&mut app, "STONE");
+    assert_eq!((app.popup, app.used_modal.cursor), (Some(Popup::Used), 2));
+    press(&mut app, KeyCode::Esc);
+    // Anywhere else on the row opens them as they were.
+    click(&mut app, "Used (3)");
+    assert_eq!((app.popup, app.used_modal.cursor), (Some(Popup::Used), 2));
 }

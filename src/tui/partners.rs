@@ -110,8 +110,6 @@ pub(super) struct Built {
     pub(super) best: HashMap<UnitId, f32>,
     /// A built mod is still waiting for the semantic index.
     pub(super) pending: bool,
-    /// Only list words with a bonus on something built.
-    pub(super) only: bool,
 }
 
 impl Built {
@@ -253,6 +251,7 @@ impl App {
     /// Recomputes which words get a bonus with the built ones. Call after any
     /// change to the built list.
     pub(super) fn used_changed(&mut self) {
+        self.track_quests();
         let built = &mut self.built;
         built.version += 1;
         built.fits.clear();
@@ -279,8 +278,9 @@ impl App {
                 fits.sort_by(|a, b| b.fraction.total_cmp(&a.fraction));
             }
         }
-        if built.best.is_empty() {
-            built.only = false;
+        // A search that asks for a bonus on a used word is of these.
+        if let Err(e) = self.store.set_built(&built.best) {
+            self.list.error = Some(super::brief(&e));
         }
         self.used_modal.cursor = self.used_modal.cursor.min(built.used.len().saturating_sub(1));
         self.loadout_modal.cursor = self.loadout_modal.cursor.min(built.loadout.len().saturating_sub(1));

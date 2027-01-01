@@ -7,7 +7,7 @@ use super::theme::{self, ORANGE, accent, dim, kind_color, lacking, pane};
 use super::word::{Rows, TableKind};
 use super::{Action, App, MAX_ROWS, Pane};
 use crate::data::{Kind, LetterCounts, UnitId};
-use crate::filter::{Filter, Search, Sort};
+use crate::filter::{Filter, Order, Search, Sort};
 use crate::level::MASTERED;
 use crate::split::{Candidate, Limits, Split, SplitSort, Splits, splits};
 use ratatui::Frame;
@@ -28,6 +28,8 @@ pub(super) fn page_of(rows: &[Split], offset: usize, page: usize) -> Vec<(usize,
 pub(super) struct SplitView {
     pub(super) on: bool,
     pub(super) sort: SplitSort,
+    /// The list from its other end.
+    pub(super) reverse: bool,
     pub(super) rows: Vec<Split>,
     /// The search gave up before it had seen every split.
     pub(super) cut: bool,
@@ -42,6 +44,13 @@ pub(super) struct SplitView {
     pub(super) beside_offset: usize,
     /// The words every split of the list must hold.
     pub(super) locked: Vec<UnitId>,
+}
+
+impl SplitView {
+    /// The order of the list of splits.
+    pub(super) fn order(&self) -> Order<SplitSort> {
+        Order { by: self.sort, reverse: self.reverse }
+    }
 }
 
 /// The splits of the rack that use one word.
@@ -182,7 +191,7 @@ impl App {
         };
         let rack = filter.rack.unwrap_or_default();
         // The list has a sort of its own; the splits of one word come best first.
-        let sort = if with.is_some() { SplitSort::Points } else { self.split.sort };
+        let sort = if with.is_some() { SplitSort::Points.into() } else { self.split.order() };
         Ok(splits(&self.db, &words, &rack, &split, sort, &limits, keep))
     }
 

@@ -80,12 +80,12 @@ impl App {
     /// Finds the buildings to pick from again, if what they are found for has changed.
     fn refresh_picks(&mut self) {
         let filter = self.pick_filter();
-        let found_for = format!("{filter:?}|{:?}", self.sort);
+        let found_for = format!("{filter:?}|{:?}", self.order());
         if self.picks.found_for.as_ref() == Some(&found_for) {
             return;
         }
         self.picks.found_for = Some(found_for);
-        match self.store.search(&self.db, &filter, self.sort, None, MOST) {
+        match self.store.search(&self.db, &filter, self.order(), None, MOST) {
             Ok(found) => {
                 self.picks = Picks { ids: found.ids, total: found.total, ..std::mem::take(&mut self.picks) };
                 (self.picks.selected, self.picks.offset, self.picks.error) = (0, 0, None);

@@ -8,10 +8,12 @@
 
 mod mastery;
 mod mods;
+mod quests;
 mod random;
 
 pub(crate) use mastery::{Goal, GoalKind, GoalRow, MASTERED, Mastery};
 pub(crate) use mods::{Faction, Group, Mod, Tier};
+pub(crate) use quests::{Quest, Quests};
 
 use crate::data::capitalized;
 use crate::filter::{Double, Edge, Rules, Unique};

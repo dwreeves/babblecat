@@ -217,7 +217,9 @@ pub(crate) fn read_db(engine: &dyn Engine) -> Result<Db> {
     // Already only the rows the rank had opened.
     let talents = Talents::parse(&meta("talents")?, usize::MAX);
     let save = Save::from_marks(marks, loadout, talents, Communal::parse(&meta("communal")?));
-    Ok(Db::assemble(units, blacklisted, cursed, noun_mods, save, GamePaths::none()))
+    let mut db = Db::assemble(units, blacklisted, cursed, noun_mods, save, GamePaths::none());
+    db.quest_words = meta("quest_words")?.split(',').filter(|w| !w.is_empty()).map(str::to_string).collect();
+    Ok(db)
 }
 
 /// One of the semantic assets; empty if the site has none.
@@ -284,6 +286,8 @@ mod tests {
         let read = read_db(&engine).unwrap();
         assert_eq!(read.len(), db.len());
         assert_eq!(read.blacklisted, db.blacklisted);
+        assert_eq!(read.quest_words, db.quest_words);
+        assert!(!read.quest_words.is_empty());
         assert_eq!(read.save.loadout, db.save.loadout);
         assert_eq!(read.save.talents, db.save.talents);
         assert_eq!(read.save.communal, db.save.communal);

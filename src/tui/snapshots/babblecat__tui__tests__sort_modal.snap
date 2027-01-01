@@ -9,7 +9,7 @@ expression: screen(&mut app)
 │         ││                      ││                                                                                                                 │
 └─────────┘└──────────────────────┘└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  Level: (not set)
- Sort: Rating   Search: (all)   Matches: 20
+ Search: (all)   Sort: Rating   Matches: 20
  Used (0):
 ┌ Words ─────────────────────────────────────────────────────────────────────┐┌ Details ↗ ───────────────────────────────────────────────────────────┐
 │Word                     Pts Rating Stats                                   ││DRILLABILITIES (tower)                                ██████████      │
@@ -21,7 +21,7 @@ expression: screen(&mut app)
 │AXE              TWR      10   14.5 DMG 19, Pi│ ( ) Length                                           │                              ██████████      │
 │FRY              MOD ♥·    9   13.5 +19 Dmg   │ ( ) A-Z                                              │                            ▓▓▓▓▓▓▓▓▓▓        │
 │FARE             HRV       7   13.0 wood      │                                                      │                                              │
-│FINE             MOD       7   13.0 +5 Pierce │ [ ] Only words with a bonus                          │                                              │
+│FINE             MOD       7   13.0 +5 Pierce │ [ ] Reverse order                                    │                                              │
 │FIRE             TWR       7   13.0 DMG 21, Bu│                                                      │                                              │
 │FORE             TWR       7   13.0 RANGE 6.32│                                                      │───────── ▼ ──────────────────────────────────┘
 │STONE            TWR  ●⭒   5   12.5 HP 180, AR│  Close Esc                                           │s ↗ ──────────────────────────────────────────┐

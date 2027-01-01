@@ -9,7 +9,7 @@ expression: screen(&mut app)
 │         ││       │ Loadout   Talents   Communal Talents                                                                         │                  │
 └─────────┘└───────│┌ Find ──────────────────────────┐ Buildings: 1                                                               │──────────────────┘
  Level: (not set)  ││SOUP                            │ Search: unlocked                                                           │
- Sort: Rating   Sea│└────────────────────────────────┘                                                                            │
+ Search: (all)   So│└────────────────────────────────┘                                                                            │
  Used (1): SOUP    │ ┌──────────────────┐ ┌──────────────────┐    Word                     Pts Rating Stats                       │
 ┌ Words ───────────│ │     ▄█▀▀█▄       │ │                  │  ✓ SOUP             HRV ♥●⭑   6   12.0 ore, HARVEST 1 (-1), Multi- │──────────────────┐
 │Word              │ │     ▀██▄         │ │                  │                                                                    │  ██████████      │

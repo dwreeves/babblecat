@@ -392,6 +392,8 @@ pub(crate) struct Search {
     pub(crate) same_ends: bool,
     /// Only cursed words, or only uncursed ones.
     pub(crate) cursed: Tri,
+    /// Only words with a semantic bonus on a used word.
+    pub(crate) bonus: bool,
     /// What the save must say of a word (true) or must not (false).
     pub(crate) status: BTreeMap<Status, bool>,
     /// Only palindromes, or only words that aren't.
@@ -498,6 +500,9 @@ impl Search {
                 Tri::No => parts.push(format!("not {name}")),
             }
         }
+        if self.bonus {
+            parts.push("bonus with a used word".into());
+        }
         for (status, must) in &self.status {
             parts.push(format!("{}{}", if *must { "" } else { "not " }, status.name()));
         }
@@ -563,6 +568,19 @@ pub(crate) struct Filter {
     pub(crate) taken_tower_lens: Vec<usize>,
     /// Word lengths new mods may no longer have (level rule).
     pub(crate) taken_mod_lens: Vec<usize>,
+}
+
+/// An order to list things in: the best by it first, or turned round, the worst.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Order<S> {
+    pub(crate) by: S,
+    pub(crate) reverse: bool,
+}
+
+impl<S> From<S> for Order<S> {
+    fn from(by: S) -> Order<S> {
+        Order { by, reverse: false }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

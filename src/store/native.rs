@@ -40,11 +40,6 @@ impl Engine for Native {
         append_goals(&self.0, rows)
     }
 
-    fn clear_partners(&self) -> Result<()> {
-        self.0.execute_batch("DELETE FROM partners")?;
-        Ok(())
-    }
-
     fn exec(&self, sql: &str) -> Result<()> {
         self.0.execute_batch(sql)?;
         Ok(())
@@ -211,6 +206,7 @@ fn add_site_tables(conn: &Connection, db: &Db, assets: &[(&str, Vec<u8>)]) -> Re
     meta.execute(params!["loadout", db.save.loadout.join(",")])?;
     meta.execute(params!["talents", db.save.talents.listed()])?;
     meta.execute(params!["communal", db.save.communal.listed()])?;
+    meta.execute(params!["quest_words", db.quest_words.join(",")])?;
     let mut blobs = conn.prepare("INSERT INTO assets VALUES (?, ?)")?;
     for (name, data) in assets {
         blobs.execute(params![name, data])?;

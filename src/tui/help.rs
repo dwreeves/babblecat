@@ -91,11 +91,12 @@ fn overview() -> Vec<Line<'static>> {
 }
 
 /// The keys, and for those that do one thing, the thing: a click on the row does it too.
-const KEYS: [(&str, &str, Option<Action>); 10] = [
+const KEYS: [(&str, &str, Option<Action>); 11] = [
     ("Enter", "Build the selected word", Some(Action::Build)),
     ("^Z", "Undo", Some(Action::Undo)),
     ("^S", "Rack mode, and back", Some(Action::ToggleSplit)),
     ("^L", "Level", Some(Action::Open(Popup::Level))),
+    ("^X", "Quests of the level", Some(Action::Quest(0))),
     ("^R", "Advanced search", Some(Action::Open(Popup::Search))),
     ("^K", "Sort", Some(Action::Open(Popup::View))),
     ("^D", "Loadout", Some(Action::Open(Popup::Loadout))),

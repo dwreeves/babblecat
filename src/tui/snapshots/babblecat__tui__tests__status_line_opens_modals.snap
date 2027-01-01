@@ -9,7 +9,7 @@ expression: screen(&mut app)
 │         ││               │   Type the letters on your rack. The list shows the words they spell, best first.            │                          │
 └─────────┘└───────────────│                                                                                              │──────────────────────────┘
  Level: (not set)          │ Boxes                                                                                        │
- Sort: Rating   Search: (al│   Rack              Your letters; empty lists every word                                     │
+ Search: (all)   Sort: Rati│   Rack              Your letters; empty lists every word                                     │
  Used (0):                 │   Off by            Letters a word may be short of, shown in yellow                          │
 ┌ Words ───────────────────│   Pattern           Letters the word must have                                               │──────────────────────────┐
 │Word                     P│   Condition         A rule of your own                                                       │          ██████████      │
